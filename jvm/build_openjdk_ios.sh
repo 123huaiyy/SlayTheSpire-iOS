@@ -172,6 +172,10 @@ echo "::endgroup::"
 IOS_SDK_ROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
 MAC_SDK_ROOT="$(xcrun --sdk macosx --show-sdk-path)"
 VERSION_OPTS=( --with-version-opt=sts1-ios --with-vendor-name=StS1iOS )
+BOOT_JDK_OPT=()
+if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/javac" ]; then
+    BOOT_JDK_OPT=( --with-boot-jdk="$JAVA_HOME" )
+fi
 
 echo "::group::Build host macOS JDK (matching jmod/jlink)"
 cd "$MOBILE_DIR"
@@ -184,7 +188,8 @@ fi
 HOST_JDK="$MOBILE_DIR/build/$HOST_CONF/images/jdk"
 if [ ! -x "$HOST_JDK/bin/jlink" ]; then
     bash configure --with-conf-name="$HOST_CONF" --disable-warnings-as-errors \
-        --with-jvm-variants=server --with-sysroot="$MAC_SDK_ROOT" "${VERSION_OPTS[@]}"
+        --with-jvm-variants=server --with-sysroot="$MAC_SDK_ROOT" \
+        "${BOOT_JDK_OPT[@]}" "${VERSION_OPTS[@]}"
     gmake CONF="$HOST_CONF" images
 fi
 test -x "$HOST_JDK/bin/jmod" && test -x "$HOST_JDK/bin/jlink"
@@ -196,7 +201,7 @@ TARGET_CONF="ios-aarch64-zero-release"
 DEVICE_ROOT="$MOBILE_DIR/build/$TARGET_CONF"
 bash configure --with-conf-name="$TARGET_CONF" \
     --openjdk-target=aarch64-macos-ios --with-jvm-variants=zero \
-    "${VERSION_OPTS[@]}" \
+    "${BOOT_JDK_OPT[@]}" "${VERSION_OPTS[@]}" \
     --disable-warnings-as-errors \
     --with-build-jdk="$HOST_JDK" \
     --with-sysroot="$IOS_SDK_ROOT" \
@@ -299,9 +304,9 @@ PY
 
 mkdir -p "$WORK/patch-source/sun/nio/fs" "$WORK/java-base-patch"
 cp "$MOBILE_DIR/src/java.base/share/classes/sun/nio/fs/PollingWatchService.java" "$WORK/patch-source/sun/nio/fs/"
-javac --patch-module java.base="$WORK/patch-source" -d "$WORK/java-base-patch" \
+"$HOST_JDK/bin/javac" --patch-module java.base="$WORK/patch-source" -d "$WORK/java-base-patch" \
     "$WORK/patch-source/sun/nio/fs/PollingWatchService.java"
-jar --create --file "$OUT/RuntimePatch.jar" -C "$WORK/java-base-patch" .
+"$HOST_JDK/bin/jar" --create --file "$OUT/RuntimePatch.jar" -C "$WORK/java-base-patch" .
 echo "::endgroup::"
 
 echo "::group::Combine OpenJDK static archives -> libOpenJDK.a"
