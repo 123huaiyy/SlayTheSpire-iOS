@@ -1,0 +1,25 @@
+# Local builds & artifacts (never commit copyrighted game jars or binaries)
+dist/
+_pack_tmp_*/
+work/
+out/
+build/
+tmp/
+.cache/
+*.ipa
+*.xcarchive
+*.app/
+*.a
+*.o
+*.dylib
+*.so
+*.dll
+desktop-1.0.jar
+sts1-deps-ios/
+openjdk-ios/
+runtime/
+java/build/
+java/libs/cache/
+local-tools/
+.DS_Store
+Thumbs.db

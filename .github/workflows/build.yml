@@ -1,0 +1,110 @@
+name: Build SlayTheSpire-iOS Shell IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  java-build-and-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Cache Maven dependencies
+        uses: actions/cache@v4
+        with:
+          path: java/libs/cache
+          key: maven-jars-${{ hashFiles('scripts/build_java.py') }}
+      - name: Compile Java modules and run StS1TestSuite
+        run: python3 scripts/build_java.py --test
+      - name: Upload built Java artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sts1-java-jars
+          path: |
+            java/build/sts1-boot.jar
+            java/build/gdx-ios-sdl2.jar
+            java/build/modthespire.jar
+            java/build/sts1-runtime-compat.jar
+
+  openjdk-ios-zero:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools (autoconf, make)
+        run: brew install autoconf make
+      - name: Restore OpenJDK Mobile Zero iOS cache
+        id: jvm-cache
+        uses: actions/cache@v4
+        with:
+          path: build/jvm-ios
+          key: openjdk-mobile-zero-ios16-${{ hashFiles('jvm/build_openjdk_ios.sh') }}
+      - name: Build OpenJDK Mobile Zero iOS
+        if: steps.jvm-cache.outputs.cache-hit != 'true'
+        run: bash jvm/build_openjdk_ios.sh build/jvm-ios
+      - name: Upload OpenJDK iOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sts1-jvm-ios
+          path: build/jvm-ios
+
+  deps-ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install CMake and Ninja
+        run: brew install cmake ninja
+      - name: Restore native dependencies cache
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: build/deps-ios
+          key: deps-ios16-${{ hashFiles('scripts/build_deps_ios.sh') }}
+      - name: Build OpenAL-Soft, FreeType, liblzma, libarchive, LibGDX JNI
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: bash scripts/build_deps_ios.sh build/deps-ios
+      - name: Upload native dependencies
+        uses: actions/upload-artifact@v4
+        with:
+          name: sts1-deps-ios
+          path: build/deps-ios
+
+  ios-shell-ipa:
+    runs-on: macos-15
+    needs: [java-build-and-tests, openjdk-ios-zero, deps-ios]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download Java artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: sts1-java-jars
+          path: java/build
+      - name: Download OpenJDK iOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: sts1-jvm-ios
+          path: build/jvm-ios
+      - name: Download native dependencies
+        uses: actions/download-artifact@v4
+        with:
+          name: sts1-deps-ios
+          path: build/deps-ios
+      - name: Build iOS Mach-O binary & package shell IPA
+        run: |
+          chmod +x scripts/build_ios.sh
+          bash scripts/build_ios.sh build/jvm-ios build/deps-ios java/build dist/StS1-iOS-Shell-unsigned.ipa
+      - name: Upload unsigned Shell IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: StS1-iOS-Shell-unsigned
+          path: dist/StS1-iOS-Shell-unsigned.ipa

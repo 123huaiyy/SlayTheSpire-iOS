@@ -1,0 +1,9 @@
+{
+  "modid": "sts1ioscompat",
+  "name": "StS1 iOS Runtime Compat",
+  "author_list": ["StS1-iOS"],
+  "description": "Tap-to-Lift card play, 2-finger right-click inspect, Duo/iPad fullscreen display adaptation, CJK lag mitigation, SaveRescue, and memory guardian.",
+  "version": "1.0.0",
+  "sts_version": "12-01-2022",
+  "mts_version": "3.23.0"
+}
