@@ -332,13 +332,14 @@ int sts1_zip_read_entry(const char *zip_path,
         uint16_t l_extra_len = rd16(lfh + 28);
         fseek(fp, (long)(local_off + 30 + l_name_len + l_extra_len), SEEK_SET);
 
-        uint8_t *comp_buf = (uint8_t *)malloc(comp_size > 0 ? comp_size : 1);
+        uint8_t *comp_buf = (uint8_t *)malloc(comp_size > 0 ? comp_size + 1U : 1U);
         if (!comp_buf) { result = -13; break; }
         if (comp_size > 0 && fread(comp_buf, 1, comp_size, fp) != comp_size) {
             free(comp_buf); result = -14; break;
         }
 
         if (method == 0) {
+            comp_buf[comp_size] = '\0';
             *out_buf = comp_buf;
             *out_len = comp_size;
             result = 0;
@@ -390,4 +391,70 @@ int sts1_zip_read_entry(const char *zip_path,
     free(cd);
     fclose(fp);
     return result;
+}
+
+typedef void (*sts1_jli_attribute_closure)(const char *name, const char *value, void *user_data);
+
+// Provides JLI_ManifestIterate required by statically linked libinstrument.a (JarFacade.o)
+// without pulling desktop launcher binaries into the iOS bundle.
+int JLI_ManifestIterate(const char *jarfile, sts1_jli_attribute_closure ac, void *user_data) {
+    if (!jarfile || !ac) return -1;
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    if (sts1_zip_read_entry(jarfile, "META-INF/MANIFEST.MF", 0, &buf, &len) != 0 || !buf) {
+        return -1;
+    }
+
+    char *text = (char *)malloc(len + 1);
+    if (!text) { free(buf); return -1; }
+    memcpy(text, buf, len);
+    text[len] = '\0';
+    free(buf);
+
+    // Unfold RFC-822 manifest continuation lines (CRLF or LF followed by single space)
+    char *unfolded = (char *)malloc(len + 1);
+    if (!unfolded) { free(text); return -1; }
+    size_t u = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (text[i] == '\r' && i + 1 < len && text[i + 1] == '\n') {
+            if (i + 2 < len && text[i + 2] == ' ') {
+                i += 2;
+                continue;
+            }
+            unfolded[u++] = '\n';
+            i++;
+        } else if (text[i] == '\n') {
+            if (i + 1 < len && text[i + 1] == ' ') {
+                i++;
+                continue;
+            }
+            unfolded[u++] = '\n';
+        } else {
+            unfolded[u++] = text[i];
+        }
+    }
+    unfolded[u] = '\0';
+    free(text);
+
+    char *cursor = unfolded;
+    while (*cursor) {
+        char *eol = strchr(cursor, '\n');
+        if (eol) *eol = '\0';
+        if (*cursor == '\0') {
+            // End of main manifest section
+            break;
+        }
+        char *colon = strchr(cursor, ':');
+        if (colon && colon > cursor) {
+            *colon = '\0';
+            const char *val = colon + 1;
+            while (*val == ' ') val++;
+            ac(cursor, val, user_data);
+        }
+        if (!eol) break;
+        cursor = eol + 1;
+    }
+
+    free(unfolded);
+    return 0;
 }

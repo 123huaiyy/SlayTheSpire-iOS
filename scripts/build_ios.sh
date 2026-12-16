@@ -50,7 +50,8 @@ COMMON_INC=(
 
 C_FLAGS=(
     -isysroot "$SDK" -arch arm64 -miphoneos-version-min="$MIN_IOS"
-    -O2 -fvisibility=default -Wall -Wextra -Wno-unused-parameter -Wno-unused-function
+    -O2 -fvisibility=default -DGLES_SILENCE_DEPRECATION
+    -Wall -Wextra -Wno-unused-parameter -Wno-unused-function
     "${COMMON_INC[@]}"
 )
 
