@@ -123,6 +123,9 @@ def pack_jar(
                             norm.endswith(".SF") or norm.endswith(".DSA") or norm.endswith(".RSA") or norm == "META-INF/MANIFEST.MF"
                         ):
                             continue
+                        low = norm.lower()
+                        if low.endswith((".dll", ".so", ".dylib", ".jnilib")):
+                            continue
                         written.add(norm)
                         zout.writestr(norm, zf.read(info))
     print(f"[build] -> {out_jar} ({out_jar.stat().st_size:,} bytes)")
@@ -155,7 +158,7 @@ def compile_module(
     argfile.write_text("\n".join(f'"{s}"' for s in rel_sources), encoding="utf-8")
 
     cp_str = os.pathsep.join(str(p) for p in classpath if p.exists())
-    cmd = [javac, "--release", release, "-encoding", "UTF-8", "-Xlint:none", "-d", str(classes_dir)]
+    cmd = [javac, "-g", "-parameters", "--release", release, "-encoding", "UTF-8", "-Xlint:none", "-d", str(classes_dir)]
     if cp_str:
         cmd += ["-cp", cp_str]
     cmd.append(f"@{argfile}")
@@ -191,7 +194,7 @@ def main():
         deps["kotlin-reflect"][0],
     ]
 
-    # 1. gdx-ios-sdl2.jar (LibGDX iOS backend + LWJGL/Steam/Discord/Java8 shims + Shader/FreeType compat)
+    # 1. gdx-ios-sdl2.jar (LibGDX iOS backend + shaded GDX 1.9.5/FreeType + LWJGL/Steam/Discord/Java8 shims)
     gdx_ios_jar = OUT_DIR / "gdx-ios-sdl2.jar"
     compile_module(
         javac, jar_tool,
@@ -200,6 +203,7 @@ def main():
         out_jar=gdx_ios_jar,
         classes_dir=OUT_DIR / "classes-gdx",
         res_dirs=[JAVA_DIR / "gdx-ios-sdl2" / "resources"],
+        extra_jars_to_merge=[gdx_jar, gdx_ft_jar],
     )
 
     # 2. sts1-compile-stubs.jar (tiny open-source StS1 signature stubs used ONLY at compile time)
@@ -229,7 +233,7 @@ def main():
     core_arg = OUT_DIR / "mts-core.sources.txt"
     core_arg.write_text("\n".join(f'"{os.path.relpath(p, ROOT).replace(os.sep, "/")}"' for p in core_sources), encoding="utf-8")
     print(f"[build] compiling ModTheSpire core ({len(core_sources)} files)...")
-    subprocess.run([javac, "--release", "8", "-encoding", "UTF-8", "-Xlint:none", "-d", str(mts_core_classes), "-cp", mts_cp, f"@{core_arg}"], cwd=str(ROOT), check=True)
+    subprocess.run([javac, "-g", "-parameters", "--release", "8", "-encoding", "UTF-8", "-Xlint:none", "-d", str(mts_core_classes), "-cp", mts_cp, f"@{core_arg}"], cwd=str(ROOT), check=True)
 
     # Compile corepatches.jar against core MTS + stubs + libs
     corepatches_classes = OUT_DIR / "classes-corepatches"
@@ -239,7 +243,7 @@ def main():
     cp_arg = OUT_DIR / "mts-corepatches.sources.txt"
     cp_arg.write_text("\n".join(f'"{os.path.relpath(p, ROOT).replace(os.sep, "/")}"' for p in patch_sources), encoding="utf-8")
     print(f"[build] compiling ModTheSpire corepatches.jar ({len(patch_sources)} files)...")
-    subprocess.run([javac, "--release", "8", "-encoding", "UTF-8", "-Xlint:none", "-d", str(corepatches_classes), "-cp", str(mts_core_classes) + os.pathsep + mts_cp, f"@{cp_arg}"], cwd=str(ROOT), check=True)
+    subprocess.run([javac, "-g", "-parameters", "--release", "8", "-encoding", "UTF-8", "-Xlint:none", "-d", str(corepatches_classes), "-cp", str(mts_core_classes) + os.pathsep + mts_cp, f"@{cp_arg}"], cwd=str(ROOT), check=True)
 
     # Copy MTS icon into corepatches images/ui/icon.png just like pom.xml does
     mts_icon = JAVA_DIR / "modthespire" / "resources" / "assets" / "icon.png"

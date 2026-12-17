@@ -9,7 +9,8 @@ import javassist.expr.FieldAccess;
 
 @SpirePatch(
     clz= LwjglApplication.class,
-    method="mainLoop"
+    method="mainLoop",
+    optional=true
 )
 public class Lwjgl2DisableGdxForceExit
 {

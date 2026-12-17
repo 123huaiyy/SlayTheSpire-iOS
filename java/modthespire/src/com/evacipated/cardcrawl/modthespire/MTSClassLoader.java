@@ -60,11 +60,40 @@ public class MTSClassLoader extends URLClassLoader {
     }
 
     @Override
+    public URL getResource(String name) {
+        URL url = findResource(name);
+        if (url != null) {
+            return url;
+        }
+        return parent != null ? parent.getResource(name) : null;
+    }
+
+    @Override
+    public java.util.Enumeration<URL> getResources(String name) throws IOException {
+        java.util.Vector<URL> all = new java.util.Vector<>();
+        java.util.Enumeration<URL> mine = findResources(name);
+        while (mine.hasMoreElements()) {
+            all.add(mine.nextElement());
+        }
+        if (parent != null) {
+            java.util.Enumeration<URL> parents = parent.getResources(name);
+            while (parents.hasMoreElements()) {
+                all.add(parents.nextElement());
+            }
+        }
+        return all.elements();
+    }
+
+    @Override
     public InputStream getResourceAsStream(String name) {
         if (resources.containsKey(name)) {
             return new ByteArrayInputStream(resources.get(name));
         }
-        return super.getResourceAsStream(name);
+        InputStream in = super.getResourceAsStream(name);
+        if (in != null) {
+            return in;
+        }
+        return parent != null ? parent.getResourceAsStream(name) : null;
     }
 
     private static byte[] bufferStream(InputStream is) throws IOException {
@@ -87,17 +116,26 @@ public class MTSClassLoader extends URLClassLoader {
         if ("org.apache.logging.log4j.core.lookup.JndiLookup".equals(name)) {
             throw new ClassNotFoundException(name);
         }
-        // Always delegate iOS platform, bridge, LibGDX backend, LWJGL, and Steam/Discord shims to parent!
-        if (name.startsWith("io.sts1ios.")
-            || name.startsWith("com.badlogic.gdx.backends.lwjgl.")
-            || "com.badlogic.gdx.utils.GdxNativesLoader".equals(name)
-            || "com.badlogic.gdx.utils.SharedLibraryLoader".equals(name)
+        // Always delegate ONLY exact shimmed host/LibGDX/LWJGL/Steam/Discord bridge classes to parent!
+        // Note: io.sts1ios.compat.* (runtime-compat mod) and remaining com.codedisaster.steamworks.* live inside child URLs!
+        if (name.startsWith("io.sts1ios.gdx.")
+            || name.startsWith("io.sts1ios.boot.")
+            || name.startsWith("io.sts1ios.autocompact.")
+            || name.startsWith("com.badlogic.gdx.")
             || name.startsWith("org.lwjgl.")
-            || name.startsWith("com.codedisaster.steamworks.")
-            || name.startsWith("net.arikia.dev.drpc.")
+            || name.startsWith("com.codedisaster.steamworks.SteamAPI")
+            || name.startsWith("com.codedisaster.steamworks.SteamException")
+            || name.startsWith("com.codedisaster.steamworks.SteamSharedLibraryLoader")
+            || name.startsWith("net.arikia.dev.drpc.DiscordRPC")
+            || name.startsWith("net.arikia.dev.drpc.DiscordEventHandlers")
+            || name.startsWith("net.arikia.dev.drpc.DiscordRichPresence")
             || name.startsWith("javafx.util.")
             || name.startsWith("sun.misc.")) {
-            return parent.loadClass(name);
+            try {
+                return parent.loadClass(name);
+            } catch (ClassNotFoundException ignored) {
+                // Fall through so child JARs can provide any non-shimmed siblings (e.g. custom GDX/steam classes)
+            }
         }
         // Check pre-injected bytecode overrides (corepatches + cached patched delta classes)
         Class<?> loaded = findLoadedClass(name);

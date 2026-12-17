@@ -8,7 +8,8 @@ import javassist.expr.MethodCall;
 
 @SpirePatch(
     cls="com.badlogic.gdx.backends.lwjgl.LwjglApplication$1",
-    method="run"
+    method="run",
+    optional=true
 )
 public class CatchCrash
 {

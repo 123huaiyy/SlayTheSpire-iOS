@@ -356,6 +356,72 @@ public final class StS1TestSuite {
         }
         check(shaderCount > 0, "Expected real shaders in desktop-1.0.jar");
         pass("Verified all " + shaderCount + " real V2.3.3 desktop-1.0.jar shaders via FragmentShaderCompat");
+
+        // Run real end-to-end StS1BootMain + ModTheSpire patching dry-run in clean child JVM
+        // mirroring iOS main_bridge.m classpath (sts1-boot : gdx-ios-sdl2 : modthespire — NO stubs, NO desktop jar!)
+        File tmpDocs = Files.createTempDirectory("sts1-e2e-mts").toFile();
+        try {
+            File modsDir = new File(tmpDocs, "mods");
+            modsDir.mkdirs();
+            File bootJar = new File("java/build/sts1-boot.jar").getAbsoluteFile();
+            File gdxIosJar = new File("java/build/gdx-ios-sdl2.jar").getAbsoluteFile();
+            File mtsJar = new File("java/build/modthespire.jar").getAbsoluteFile();
+            File compatJar = new File("java/build/sts1-runtime-compat.jar").getAbsoluteFile();
+            check(bootJar.isFile() && gdxIosJar.isFile() && mtsJar.isFile() && compatJar.isFile(),
+                    "Built production JARs must exist for E2E MTS dry-run");
+
+            String cp = bootJar.getAbsolutePath() + File.pathSeparator
+                    + gdxIosJar.getAbsolutePath() + File.pathSeparator
+                    + mtsJar.getAbsolutePath();
+            String javaBin = System.getProperty("java.home") + File.separator + "bin" + File.separator + "java";
+            ProcessBuilder pb = new ProcessBuilder(
+                    javaBin,
+                    "-Djava.awt.headless=true",
+                    "-Djava.system.class.loader=io.sts1ios.boot.StS1SystemClassLoader",
+                    "--add-opens=java.base/java.lang=ALL-UNNAMED",
+                    "--add-opens=java.base/java.lang.reflect=ALL-UNNAMED",
+                    "--add-opens=java.base/java.util=ALL-UNNAMED",
+                    "--add-opens=java.base/java.io=ALL-UNNAMED",
+                    "--add-opens=java.base/java.net=ALL-UNNAMED",
+                    "--add-opens=java.base/jdk.internal.reflect=ALL-UNNAMED",
+                    "--add-exports=java.base/jdk.internal.reflect=ALL-UNNAMED",
+                    "-Dsts1.ios.documents=" + tmpDocs.getAbsolutePath(),
+                    "-Dsts1.ios.mods=" + modsDir.getAbsolutePath(),
+                    "-Dsts1.ios.desktop_jar=" + desktopJar.getAbsolutePath(),
+                    "-Dsts1.ios.compat_mod=" + compatJar.getAbsolutePath(),
+                    "-Dsts1.mts.dry_run=true",
+                    "-cp", cp,
+                    "io.sts1ios.boot.StS1BootMain"
+            );
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+            try (InputStream is = p.getInputStream()) {
+                byte[] b = new byte[4096];
+                int r;
+                while ((r = is.read(b)) > 0) outBuf.write(b, 0, r);
+            }
+            int code = p.waitFor();
+            String logText = new String(outBuf.toByteArray(), StandardCharsets.UTF_8);
+            check(code == 0 && logText.contains("[MTS-iOS] Dry-run complete before DesktopLauncher."),
+                    "E2E StS1BootMain + ModTheSpire dry-run failed (exit=" + code + "):\n" + logText);
+
+            // Second run must hit patched-delta cache!
+            Process p2 = pb.start();
+            ByteArrayOutputStream outBuf2 = new ByteArrayOutputStream();
+            try (InputStream is = p2.getInputStream()) {
+                byte[] b = new byte[4096];
+                int r;
+                while ((r = is.read(b)) > 0) outBuf2.write(b, 0, r);
+            }
+            int code2 = p2.waitFor();
+            String logText2 = new String(outBuf2.toByteArray(), StandardCharsets.UTF_8);
+            check(code2 == 0 && logText2.contains("Hit patched-delta cache:"),
+                    "Second E2E run should hit patched-delta cache (exit=" + code2 + "):\n" + logText2);
+        } finally {
+            deleteRecursive(tmpDocs);
+        }
+        pass("End-to-end StS1BootMain + ModTheSpire patching + patched-delta cache on real desktop-1.0.jar");
     }
 
     private static void deleteRecursive(File f) {

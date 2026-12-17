@@ -84,6 +84,23 @@ public class GdxSdlFileHandle extends FileHandle {
         return super.read();
     }
 
+    @Override
+    public long length() {
+        if (type == FileType.Internal && !file().exists()) {
+            try (InputStream in = openClasspath(file.getPath())) {
+                if (in == null) return 0;
+                long total = 0;
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) total += n;
+                return total;
+            } catch (Exception e) {
+                return 0;
+            }
+        }
+        return super.length();
+    }
+
     private static InputStream openClasspath(String norm) {
         String p = norm.startsWith("/") ? norm : "/" + norm;
         InputStream in = GdxSdlFileHandle.class.getResourceAsStream(p);

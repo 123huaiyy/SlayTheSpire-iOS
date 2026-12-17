@@ -229,6 +229,9 @@ final class StS1OverlayHost: ObservableObject {
 
     func showFatalError(title: String, message: String) {
         loadingActive = false
+        if fatalTitle != nil && title == "游戏运行异常退出" {
+            return
+        }
         fatalTitle = title
         fatalMessage = message
     }

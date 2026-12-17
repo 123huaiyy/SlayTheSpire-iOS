@@ -188,6 +188,17 @@ public class Loader
 
         loadMTSVersion();
 
+        String propDesktopJar = System.getProperty("sts1.mts.desktop_jar");
+        if (propDesktopJar != null && !propDesktopJar.trim().isEmpty()) {
+            STS_JAR = propDesktopJar.trim();
+        }
+        String propModsDir = System.getProperty("sts1.mts.mods_dir");
+        if (propModsDir != null && !propModsDir.trim().isEmpty()) {
+            String trimmed = propModsDir.trim();
+            MOD_DIR = (trimmed.endsWith("/") || trimmed.endsWith(File.separator))
+                    ? trimmed : (trimmed + File.separator);
+        }
+
         // Check if we are desktop-1.0.jar
         try {
             String thisJarName = new File(Loader.class.getProtectionDomain().getCodeSource().getLocation().toURI().getPath()).getName();
@@ -374,6 +385,7 @@ public class Loader
                     if (!"sts1ioscompat".equals(mi.ID)) { hasUserMods = true; break; }
                 }
                 Class<?> Settings = loader.loadClass("com.megacrit.cardcrawl.core.Settings");
+                Thread.currentThread().setContextClassLoader(loader);
                 Field isModded = Settings.getDeclaredField("isModded");
                 isModded.set(null, hasUserMods);
                 Field isDev = Settings.getDeclaredField("isDev");
@@ -391,6 +403,10 @@ public class Loader
                 System.out.println();
             }
 
+            if ("true".equalsIgnoreCase(System.getProperty("sts1.mts.dry_run"))) {
+                System.out.println("[MTS-iOS] Dry-run complete before DesktopLauncher.");
+                return;
+            }
             System.out.println("Starting game...");
             GdxSdlNatives.setLoadingProgress(90, "正在启动杀戮尖塔...");
             Class<?> cls = loader.loadClass("com.megacrit.cardcrawl.desktop.DesktopLauncher");
@@ -457,8 +473,14 @@ public class Loader
     {
         try {
             Properties properties = new Properties();
-            properties.load(Loader.class.getResourceAsStream("/META-INF/version.prop"));
-            String version = properties.getProperty("version");
+            InputStream propIn = Loader.class.getResourceAsStream("/META-INF/version.prop");
+            if (propIn != null) {
+                properties.load(propIn);
+            }
+            String version = properties.getProperty("version", "3.30.3");
+            if (version == null || version.trim().isEmpty() || version.contains("${")) {
+                version = "3.30.3";
+            }
             if (suffix != null) {
                 version += "+" + suffix;
             }

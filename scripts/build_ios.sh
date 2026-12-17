@@ -153,7 +153,7 @@ echo "::group::Link SlayTheSpire Mach-O binary"
 chmod 0755 "$APP_DIR/SlayTheSpire"
 ls -lh "$APP_DIR/SlayTheSpire"
 echo "Checking required exported JNI symbols:"
-xcrun nm -gU "$APP_DIR/SlayTheSpire" | grep -E '_JNI_OnLoad_(java|gdx|sts1ios)$|_VerifyClassForMajorVersion$|_sts1_swift_attach_scene$' || true
+xcrun nm -gU "$APP_DIR/SlayTheSpire" | grep -E '_JNI_OnLoad_(java|gdx|gdx_freetype|sts1ios)$|_VerifyClassForMajorVersion$|_sts1_swift_attach_scene$' || true
 echo "::endgroup::"
 
 echo "::group::Assemble unsigned SlayTheSpire.app bundle & shell IPA"

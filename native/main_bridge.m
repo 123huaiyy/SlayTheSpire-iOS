@@ -35,6 +35,7 @@ static FILE *g_log_fp = NULL;
 // Keep reference so the linker retains all JNI symbols inside libOpenJDK & libgdx_ios_native
 extern JNIEXPORT jint JNICALL JNI_OnLoad_java(JavaVM *vm, void *reserved);
 extern JNIEXPORT jint JNICALL JNI_OnLoad_gdx(JavaVM *vm, void *reserved);
+extern JNIEXPORT jint JNICALL JNI_OnLoad_gdx_freetype(JavaVM *vm, void *reserved);
 extern JNIEXPORT jint JNICALL JNI_OnLoad_sts1ios(JavaVM *vm, void *reserved);
 
 const char *sts1_documents_path(void) { return g_docs_dir; }
@@ -196,7 +197,8 @@ static void *sts1_jvm_thread_entry(void *unused) {
         volatile void *anchor1 = (void *)&JNI_OnLoad_java;
         volatile void *anchor2 = (void *)&JNI_OnLoad_gdx;
         volatile void *anchor3 = (void *)&JNI_OnLoad_sts1ios;
-        (void)anchor1; (void)anchor2; (void)anchor3;
+        volatile void *anchor4 = (void *)&JNI_OnLoad_gdx_freetype;
+        (void)anchor1; (void)anchor2; (void)anchor3; (void)anchor4;
 
         NSString *bundle = [NSString stringWithUTF8String:g_bundle_dir];
         NSString *docs = [NSString stringWithUTF8String:g_docs_dir];
@@ -234,8 +236,10 @@ static void *sts1_jvm_thread_entry(void *unused) {
         setenv("JAVA_HOME", runtimeHome.fileSystemRepresentation, 1);
         chdir(docs.fileSystemRepresentation);
 
+        // Do NOT put desktopJar on the system classpath; ModTheSpire's MTSClassLoader must load
+        // desktop-1.0.jar child-first so @SpirePatch and AutoCompat patches take effect.
         NSMutableArray<NSString *> *cpParts = [NSMutableArray array];
-        for (NSString *j in @[bootJar, gdxJar, mtsJar, desktopJar]) {
+        for (NSString *j in @[bootJar, gdxJar, mtsJar]) {
             if ([fm fileExistsAtPath:j]) [cpParts addObject:j];
         }
         NSString *classPath = [cpParts componentsJoinedByString:@":"];
@@ -323,11 +327,30 @@ static void *sts1_jvm_thread_entry(void *unused) {
         (*env)->CallStaticVoidMethod(env, bootCls, mainMid, jargs);
 
         if ((*env)->ExceptionCheck(env)) {
+            jthrowable exc = (*env)->ExceptionOccurred(env);
             (*env)->ExceptionDescribe(env);
             (*env)->ExceptionClear(env);
+            NSString *detail = @"请点击「查看运行日志」或查看 Documents/sts1-ios.log 获取详细堆栈。";
+            if (exc) {
+                jclass objCls = (*env)->FindClass(env, "java/lang/Object");
+                jmethodID toStr = objCls ? (*env)->GetMethodID(env, objCls, "toString", "()Ljava/lang/String;") : NULL;
+                if (toStr) {
+                    jstring js = (jstring)(*env)->CallObjectMethod(env, exc, toStr);
+                    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); js = NULL; }
+                    if (js) {
+                        const char *utf = (*env)->GetStringUTFChars(env, js, NULL);
+                        if (utf) {
+                            detail = [NSString stringWithFormat:@"%s\n\n请查看「运行日志」获取完整堆栈。", utf];
+                            (*env)->ReleaseStringUTFChars(env, js, utf);
+                        }
+                        (*env)->DeleteLocalRef(env, js);
+                    }
+                }
+                (*env)->DeleteLocalRef(env, exc);
+            }
             atomic_store_explicit(&g_jvm_exit_code, 1, memory_order_release);
             if (sts1_swift_show_fatal_error) {
-                sts1_swift_show_fatal_error("游戏运行异常退出", "请点击「诊断日志」或查看 Documents/sts1-ios.log 获取详细堆栈。");
+                sts1_swift_show_fatal_error("游戏运行异常退出", detail.UTF8String);
             }
         }
         atomic_store_explicit(&g_jvm_running, 0, memory_order_release);

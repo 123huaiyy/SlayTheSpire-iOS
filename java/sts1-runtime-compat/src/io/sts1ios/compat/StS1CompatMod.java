@@ -2,6 +2,7 @@ package io.sts1ios.compat;
 
 import com.evacipated.cardcrawl.modthespire.lib.SpireInitializer;
 import com.megacrit.cardcrawl.core.Settings;
+import io.sts1ios.gdx.GdxSdlNatives;
 
 /**
  * Runtime compatibility and iOS UX enhancement mod bundled into StS1-iOS.
@@ -17,6 +18,8 @@ public class StS1CompatMod {
             return;
         }
         initialized = true;
+        GdxSdlNatives.loadTouchConfig();
+        GdxSdlNatives.addTouchConfigListener(StS1CompatMod::applyInitialRuntimeSettings);
         applyInitialRuntimeSettings();
         System.out.println("[StS1Compat] Runtime compatibility layer initialized (touch="
                 + Settings.isTouchScreen + ", fullscreen=" + isFullscreenEnabled() + ")");

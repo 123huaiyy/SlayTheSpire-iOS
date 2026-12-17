@@ -27,10 +27,15 @@ public final class GdxSdlNatives {
     }
 
     static {
+        loadTouchConfig();
         try {
             if (!"false".equals(System.getProperty("sts1.ios.natives", "true"))) {
-                // In iOS static builds, JNI_OnLoad_sts1ios / Java_io_sts1ios_* are linked into main executable
-                loadTouchConfig();
+                // Triggers OpenJDK static builtin JNI registration (_JNI_OnLoad_sts1ios & _JNI_OnLoad_gdx)
+                System.loadLibrary("sts1ios");
+                try { System.loadLibrary("gdx"); } catch (UnsatisfiedLinkError ignored) {}
+                try { System.loadLibrary("gdx-freetype"); } catch (UnsatisfiedLinkError ignored) {}
+            } else {
+                nativesAvailable = false;
             }
         } catch (Throwable t) {
             nativesAvailable = false;
@@ -72,11 +77,23 @@ public final class GdxSdlNatives {
                         if (parsed.liftHeightPercent < 0) parsed.liftHeightPercent = 0;
                         if (parsed.liftHeightPercent > 100) parsed.liftHeightPercent = 100;
                         touchConfig = parsed;
+                        applyTouchConfigToSystemProperties(parsed);
                     }
                 }
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    public static void applyTouchConfigToSystemProperties(TouchConfig cfg) {
+        if (cfg == null) return;
+        System.setProperty("sts1.touch.tap_to_lift", String.valueOf(cfg.touchLiftEnabled));
+        System.setProperty("sts1.touch.card_lift_pct", String.valueOf(cfg.liftHeightPercent));
+        String retap = "release";
+        if ("play".equalsIgnoreCase(cfg.retapAction)) retap = "play";
+        else if ("none".equalsIgnoreCase(cfg.retapAction)) retap = "none";
+        System.setProperty("sts1.touch.card_retap_action", retap);
+        System.setProperty("sts1.touch.hide_enemy_intent", String.valueOf(cfg.hideEnemyPanelWhileTargeting));
     }
 
     // Called from native C when user modifies Quick Settings in SwiftUI

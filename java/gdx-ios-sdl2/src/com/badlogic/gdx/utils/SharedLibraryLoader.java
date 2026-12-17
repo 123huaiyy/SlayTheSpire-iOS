@@ -40,7 +40,20 @@ public class SharedLibraryLoader {
     }
 
     public void load(String libraryName) {
-        setLoaded(libraryName);
+        if (libraryName == null || libraryName.isEmpty()) return;
+        synchronized (SharedLibraryLoader.class) {
+            if (loadedLibraries.contains(libraryName)) return;
+            loadedLibraries.add(libraryName);
+        }
+        if (!"false".equals(System.getProperty("sts1.ios.natives", "true"))) {
+            String mapped = libraryName.endsWith("64")
+                    ? libraryName.substring(0, libraryName.length() - 2)
+                    : libraryName;
+            try {
+                System.loadLibrary(mapped);
+            } catch (UnsatisfiedLinkError ignored) {
+            }
+        }
     }
 
     public File extractFile(String sourcePath, String dirName) throws IOException {
