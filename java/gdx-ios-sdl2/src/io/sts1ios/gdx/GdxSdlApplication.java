@@ -11,6 +11,7 @@ import com.badlogic.gdx.Input;
 import com.badlogic.gdx.LifecycleListener;
 import com.badlogic.gdx.Net;
 import com.badlogic.gdx.Preferences;
+import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.Clipboard;
 import java.util.HashMap;
@@ -69,7 +70,7 @@ public class GdxSdlApplication implements Application {
     private void mainLoop() {
         GdxSdlNatives.setLoadingProgress(95, "正在加载游戏资源...");
         listener.create();
-        listener.resize(graphics.getWidth(), graphics.getHeight());
+        syncViewportAndResize(graphics.getWidth(), graphics.getHeight());
 
         while (running) {
             GdxSdlNatives.nativeWaitVsync();
@@ -123,9 +124,30 @@ public class GdxSdlApplication implements Application {
 
     public void onResizeFromHost(int w, int h) {
         graphics.refreshSize();
-        int gw = graphics.getWidth();
-        int gh = graphics.getHeight();
-        if (listener != null) listener.resize(gw, gh);
+        syncViewportAndResize(graphics.getWidth(), graphics.getHeight());
+    }
+
+    /**
+     * Restores the full backbuffer glViewport after ApplicationListener.create()
+     * (CardCrawlGame.create() calls FitViewport.apply() before any resize, leaving
+     * glViewport at 0,0,0,0 and CardCrawlGame.resize() is a no-op).
+     */
+    private void syncViewportAndResize(int width, int height) {
+        if (graphics != null) {
+            int bbW = graphics.getBackBufferWidth();
+            int bbH = graphics.getBackBufferHeight();
+            if (bbW <= 0) bbW = width;
+            if (bbH <= 0) bbH = height;
+            GL20 gl = Gdx.gl20;
+            if (gl == null) gl = Gdx.gl;
+            if (gl == null) gl = graphics.getGL20();
+            if (gl != null && bbW > 0 && bbH > 0) {
+                gl.glViewport(0, 0, bbW, bbH);
+            }
+        }
+        if (listener != null) {
+            listener.resize(width, height);
+        }
     }
 
     @Override public ApplicationListener getApplicationListener() { return listener; }

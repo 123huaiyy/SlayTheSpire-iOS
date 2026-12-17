@@ -20,7 +20,7 @@ public class GdxSdlGraphics implements Graphics {
     private long fpsWindowStartNs = System.nanoTime();
 
     public GdxSdlGraphics() {
-        this.gl20 = new GdxSdlGL20();
+        this.gl20 = GdxSdlNatives.areNativesAvailable() ? new GdxSdlGL20() : GdxSdlGL20.createForHostTest();
         refreshSize();
     }
 

@@ -599,6 +599,101 @@ public final class StS1TestSuite {
             deleteRecursive(tmpDocs);
         }
         pass("End-to-end StS1BootMain + ModTheSpire patching + patched-delta cache on real desktop-1.0.jar");
+
+        testGdxSdlApplicationRestoresViewport();
+    }
+
+    private static void testGdxSdlApplicationRestoresViewport() {
+        com.badlogic.gdx.Application prevApp = com.badlogic.gdx.Gdx.app;
+        com.badlogic.gdx.Graphics prevGraphics = com.badlogic.gdx.Gdx.graphics;
+        com.badlogic.gdx.graphics.GL20 prevGl = com.badlogic.gdx.Gdx.gl;
+        com.badlogic.gdx.graphics.GL20 prevGl20 = com.badlogic.gdx.Gdx.gl20;
+        com.badlogic.gdx.graphics.GL30 prevGl30 = com.badlogic.gdx.Gdx.gl30;
+        com.badlogic.gdx.Input prevInput = com.badlogic.gdx.Gdx.input;
+        com.badlogic.gdx.Audio prevAudio = com.badlogic.gdx.Gdx.audio;
+        com.badlogic.gdx.Files prevFiles = com.badlogic.gdx.Gdx.files;
+        com.badlogic.gdx.Net prevNet = com.badlogic.gdx.Gdx.net;
+
+        try {
+            io.sts1ios.gdx.GdxSdlNatives.setNativesAvailableForTest(false);
+            final java.util.List<int[]> viewports = new ArrayList<>();
+            final int[] resizeCalls = new int[1];
+
+            final com.badlogic.gdx.graphics.GL20 recordingGl = (com.badlogic.gdx.graphics.GL20)
+                    java.lang.reflect.Proxy.newProxyInstance(
+                            StS1TestSuite.class.getClassLoader(),
+                            new Class<?>[]{com.badlogic.gdx.graphics.GL20.class},
+                            (proxy, method, args) -> {
+                                if ("glViewport".equals(method.getName()) && args != null && args.length == 4) {
+                                    viewports.add(new int[]{
+                                            ((Integer) args[0]).intValue(),
+                                            ((Integer) args[1]).intValue(),
+                                            ((Integer) args[2]).intValue(),
+                                            ((Integer) args[3]).intValue()
+                                    });
+                                    return null;
+                                }
+                                Class<?> rt = method.getReturnType();
+                                if (rt == boolean.class) return Boolean.FALSE;
+                                if (rt == int.class) return 0;
+                                if (rt == float.class) return 0.0f;
+                                if (rt == String.class) return "";
+                                return null;
+                            });
+
+            com.badlogic.gdx.ApplicationListener listener = new com.badlogic.gdx.ApplicationListener() {
+                @Override
+                public void create() {
+                    com.badlogic.gdx.Gdx.gl = recordingGl;
+                    com.badlogic.gdx.Gdx.gl20 = recordingGl;
+                    // Reproduces CardCrawlGame.create() calling FitViewport.apply() before any resize.
+                    com.badlogic.gdx.Gdx.gl20.glViewport(0, 0, 0, 0);
+                    com.badlogic.gdx.Gdx.app.exit();
+                }
+
+                @Override
+                public void resize(int width, int height) {
+                    resizeCalls[0]++;
+                }
+
+                @Override public void render() {}
+                @Override public void pause() {}
+                @Override public void resume() {}
+                @Override public void dispose() {}
+            };
+
+            io.sts1ios.gdx.GdxSdlApplication app = new io.sts1ios.gdx.GdxSdlApplication(listener);
+            check(viewports.size() == 2,
+                    "Expected glViewport(0,0,0,0) in create() followed by restore; got " + viewports.size());
+            int[] first = viewports.get(0);
+            int[] restored = viewports.get(1);
+            check(first[0] == 0 && first[1] == 0 && first[2] == 0 && first[3] == 0,
+                    "Expected initial glViewport call to be (0,0,0,0)");
+            check(restored[0] == 0 && restored[1] == 0 && restored[2] == 1280 && restored[3] == 720,
+                    "Expected restored glViewport(0,0,1280,720), got ("
+                            + restored[0] + "," + restored[1] + "," + restored[2] + "," + restored[3] + ")");
+            check(resizeCalls[0] == 1, "Expected 1 resize callback after create(), got " + resizeCalls[0]);
+
+            recordingGl.glViewport(0, 0, 0, 0);
+            app.onResizeFromHost(1280, 720);
+            check(viewports.size() == 4,
+                    "Expected onResizeFromHost to restore glViewport, got count " + viewports.size());
+            int[] afterResize = viewports.get(3);
+            check(afterResize[0] == 0 && afterResize[1] == 0 && afterResize[2] == 1280 && afterResize[3] == 720,
+                    "Expected glViewport(0,0,1280,720) after onResizeFromHost");
+            check(resizeCalls[0] == 2, "Expected 2 resize callbacks total, got " + resizeCalls[0]);
+            pass("Verified GdxSdlApplication restores glViewport(0,0,W,H) after create() and onResizeFromHost()");
+        } finally {
+            com.badlogic.gdx.Gdx.app = prevApp;
+            com.badlogic.gdx.Gdx.graphics = prevGraphics;
+            com.badlogic.gdx.Gdx.gl = prevGl;
+            com.badlogic.gdx.Gdx.gl20 = prevGl20;
+            com.badlogic.gdx.Gdx.gl30 = prevGl30;
+            com.badlogic.gdx.Gdx.input = prevInput;
+            com.badlogic.gdx.Gdx.audio = prevAudio;
+            com.badlogic.gdx.Gdx.files = prevFiles;
+            com.badlogic.gdx.Gdx.net = prevNet;
+        }
     }
 
     private static void deleteRecursive(File f) {

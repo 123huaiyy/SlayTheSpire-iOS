@@ -13,6 +13,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -81,8 +82,19 @@ static EAGLContext *g_eagl_ctx = nil;
 static GLuint g_default_fbo = 0;
 static GLuint g_color_rbo = 0;
 static GLuint g_depth_rbo = 0;
+static int g_backing_valid = 0;
 static int g_drawable_w = 1280;
 static int g_drawable_h = 720;
+
+static void sts1_host_logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void sts1_host_logf(const char *fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    sts1_bridge_log(buf);
+}
 static CGFloat g_display_scale = 2.0;
 static CGSize g_view_points = { 640.0, 360.0 };
 static UIEdgeInsets g_safe_insets_pts = { 0, 0, 0, 0 };
@@ -668,6 +680,7 @@ void sts1_set_clipboard_text(const char *text) {
 
 - (void)loadView {
     StS1GLView *v = [[StS1GLView alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     self.view = v;
     g_gl_view = v;
 }
@@ -716,60 +729,130 @@ void sts1_set_clipboard_text(const char *text) {
 
 // ---- GL Backing Storage Allocation (must run on GL thread) ------------------
 
-static void sts1_allocate_gl_backing_locked(void) {
-    if (!g_eagl_ctx || !g_gl_view) return;
+static int sts1_allocate_gl_backing_locked(void) {
+    if (!g_eagl_ctx || !g_gl_view) {
+        g_backing_valid = 0;
+        return 0;
+    }
+
+    BOOL onMain = [NSThread isMainThread];
+    if (!onMain && [EAGLContext currentContext] == g_eagl_ctx) {
+        glFlush();
+    }
+
     __block CAEAGLLayer *layer = nil;
     __block CGFloat scale = 2.0;
     __block CGRect bounds = CGRectZero;
-    if ([NSThread isMainThread]) {
-        layer = (CAEAGLLayer *)g_gl_view.layer;
-        scale = g_gl_view.contentScaleFactor;
+    __block BOOL storageOk = NO;
+    __block GLint rbW = 0, rbH = 0;
+
+    void (^attachOnMain)(void) = ^{
+        if (!g_gl_view) return;
+        CAEAGLLayer *cand = (CAEAGLLayer *)g_gl_view.layer;
+        if (![cand isKindOfClass:[CAEAGLLayer class]]) {
+            return;
+        }
+        layer = cand;
+
+        CGFloat targetScale = g_display_scale > 0.1
+            ? g_display_scale
+            : (g_gl_view.window.screen.nativeScale > 0.1 ? g_gl_view.window.screen.nativeScale : g_gl_view.contentScaleFactor);
+        if (targetScale < 1.0) targetScale = 2.0;
+        if (fabs(g_gl_view.contentScaleFactor - targetScale) > 0.01) {
+            g_gl_view.contentScaleFactor = targetScale;
+        }
+        if (fabs(layer.contentsScale - targetScale) > 0.01) {
+            layer.contentsScale = targetScale;
+        }
+        scale = layer.contentsScale > 0.1 ? layer.contentsScale : targetScale;
+
         bounds = g_gl_view.bounds;
-    } else {
-        dispatch_sync(dispatch_get_main_queue(), ^{
-            layer = (CAEAGLLayer *)g_gl_view.layer;
-            scale = g_gl_view.contentScaleFactor;
+        if (bounds.size.width < 1.0 || bounds.size.height < 1.0) {
+            [g_gl_view setNeedsLayout];
+            [g_gl_view layoutIfNeeded];
             bounds = g_gl_view.bounds;
-        });
+        }
+        if (bounds.size.width < 1.0 || bounds.size.height < 1.0) {
+            return;
+        }
+        [CATransaction flush];
+
+        EAGLContext *prevCtx = [EAGLContext currentContext];
+        [EAGLContext setCurrentContext:g_eagl_ctx];
+        if (g_default_fbo == 0) glGenFramebuffers(1, &g_default_fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, g_default_fbo);
+
+        if (g_color_rbo == 0) glGenRenderbuffers(1, &g_color_rbo);
+        glBindRenderbuffer(GL_RENDERBUFFER, g_color_rbo);
+        storageOk = [g_eagl_ctx renderbufferStorage:GL_RENDERBUFFER fromDrawable:layer];
+        if (storageOk) {
+            glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &rbW);
+            glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &rbH);
+        }
+        if (!onMain && prevCtx != g_eagl_ctx) {
+            [EAGLContext setCurrentContext:prevCtx];
+        }
+    };
+
+    if (onMain) {
+        attachOnMain();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), attachOnMain);
     }
-    if (!layer || bounds.size.width < 1.0 || bounds.size.height < 1.0) return;
 
-    [EAGLContext setCurrentContext:g_eagl_ctx];
-    if (g_default_fbo == 0) glGenFramebuffers(1, &g_default_fbo);
+    if (![EAGLContext setCurrentContext:g_eagl_ctx]) {
+        g_backing_valid = 0;
+        return 0;
+    }
+
+    if (!layer || bounds.size.width < 1.0 || bounds.size.height < 1.0 || !storageOk || rbW <= 0 || rbH <= 0) {
+        g_backing_valid = 0;
+        atomic_store_explicit(&g_bounds_dirty, 1, memory_order_release);
+        sts1_host_logf("gl_backing failed layer=%p bounds=%.1fx%.1f scale=%.2f storageOk=%d rb=%dx%d",
+                       (__bridge void *)layer, bounds.size.width, bounds.size.height,
+                       (double)scale, storageOk ? 1 : 0, (int)rbW, (int)rbH);
+        return 0;
+    }
+
     glBindFramebuffer(GL_FRAMEBUFFER, g_default_fbo);
-
-    if (g_color_rbo == 0) glGenRenderbuffers(1, &g_color_rbo);
     glBindRenderbuffer(GL_RENDERBUFFER, g_color_rbo);
-    [g_eagl_ctx renderbufferStorage:GL_RENDERBUFFER fromDrawable:layer];
-
-    GLint w = 0, h = 0;
-    glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &w);
-    glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &h);
-    if (w <= 0) w = (GLint)llround(bounds.size.width * scale);
-    if (h <= 0) h = (GLint)llround(bounds.size.height * scale);
-
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, g_color_rbo);
 
     if (g_depth_rbo == 0) glGenRenderbuffers(1, &g_depth_rbo);
     glBindRenderbuffer(GL_RENDERBUFFER, g_depth_rbo);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, rbW, rbH);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_depth_rbo);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g_depth_rbo);
 
+    GLenum fboStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    glBindRenderbuffer(GL_RENDERBUFFER, g_color_rbo);
+    if (fboStatus != GL_FRAMEBUFFER_COMPLETE) {
+        g_backing_valid = 0;
+        atomic_store_explicit(&g_bounds_dirty, 1, memory_order_release);
+        sts1_host_logf("gl_backing incomplete fbo=%u status=0x%x rb=%dx%d",
+                       g_default_fbo, (unsigned)fboStatus, (int)rbW, (int)rbH);
+        return 0;
+    }
+
+    g_backing_valid = 1;
     int prevW = g_drawable_w;
     int prevH = g_drawable_h;
-    g_drawable_w = w;
-    g_drawable_h = h;
-    glBindRenderbuffer(GL_RENDERBUFFER, g_color_rbo);
+    g_drawable_w = (int)rbW;
+    g_drawable_h = (int)rbH;
 
-    if (prevW != w || prevH != h) {
+    sts1_host_logf("gl_backing ready fbo=%u colorRbo=%u depthRbo=%u rb=%dx%d bounds=%.1fx%.1f scale=%.2f status=0x%x",
+                   g_default_fbo, g_color_rbo, g_depth_rbo, g_drawable_w, g_drawable_h,
+                   bounds.size.width, bounds.size.height, (double)scale, (unsigned)fboStatus);
+
+    if (prevW != g_drawable_w || prevH != g_drawable_h) {
         StS1InputEvent resizeEvt = {0};
         resizeEvt.type = 7; // LIFECYCLE
         resizeEvt.pointer_id = 2; // RESIZE
-        resizeEvt.x = (float)w;
-        resizeEvt.y = (float)h;
+        resizeEvt.x = (float)g_drawable_w;
+        resizeEvt.y = (float)g_drawable_h;
         sts1_host_push_event(&resizeEvt);
     }
+    return 1;
 }
 
 int sts1_host_wait_window_ready(int timeout_ms) {
@@ -789,32 +872,50 @@ int sts1_host_wait_window_ready(int timeout_ms) {
 
 int sts1_host_init_gl_context(void) {
     sts1_host_wait_window_ready(10000);
-    pthread_mutex_lock(&g_gl_lock);
-    if (!g_eagl_ctx) {
-        g_eagl_ctx = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
+    int backingReady = 0;
+    for (int attempt = 0; attempt < 20; attempt++) {
+        pthread_mutex_lock(&g_gl_lock);
         if (!g_eagl_ctx) {
-            g_eagl_ctx = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];
+            g_eagl_ctx = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
+            if (!g_eagl_ctx) {
+                g_eagl_ctx = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];
+            }
+            if (g_eagl_ctx) {
+                sts1_host_logf("eagl_ctx created api=%lu", (unsigned long)g_eagl_ctx.API);
+            }
         }
-    }
-    if (!g_eagl_ctx) {
+        if (!g_eagl_ctx) {
+            pthread_mutex_unlock(&g_gl_lock);
+            sts1_bridge_log("eagl_ctx creation failed");
+            return -1;
+        }
+        atomic_store_explicit(&g_bounds_dirty, 0, memory_order_release);
+        backingReady = sts1_allocate_gl_backing_locked();
         pthread_mutex_unlock(&g_gl_lock);
-        return -1;
+        if (backingReady) break;
+        usleep(50000);
     }
-    sts1_allocate_gl_backing_locked();
-    atomic_store_explicit(&g_bounds_dirty, 0, memory_order_release);
-    pthread_mutex_unlock(&g_gl_lock);
     sts1_ensure_display_pacer();
     return 0;
 }
 
 int sts1_host_make_gl_current(void) {
     if (!g_eagl_ctx) return -1;
-    if (atomic_exchange_explicit(&g_bounds_dirty, 0, memory_order_acq_rel)) {
+    int dirty = atomic_exchange_explicit(&g_bounds_dirty, 0, memory_order_acq_rel);
+    if (dirty || !g_backing_valid) {
         pthread_mutex_lock(&g_gl_lock);
         sts1_allocate_gl_backing_locked();
         pthread_mutex_unlock(&g_gl_lock);
     }
-    return [EAGLContext setCurrentContext:g_eagl_ctx] ? 0 : -1;
+    if (![EAGLContext setCurrentContext:g_eagl_ctx]) return -1;
+    if (g_backing_valid && g_default_fbo != 0) {
+        GLint boundFbo = 0;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &boundFbo);
+        if (boundFbo == 0) {
+            glBindFramebuffer(GL_FRAMEBUFFER, g_default_fbo);
+        }
+    }
+    return 0;
 }
 
 uint32_t sts1_host_get_default_fbo(void) {
@@ -844,8 +945,81 @@ void sts1_host_swap_buffers(void) {
     }
     if (!g_eagl_ctx) return;
     [EAGLContext setCurrentContext:g_eagl_ctx];
+
+    if (!g_backing_valid) {
+        pthread_mutex_lock(&g_gl_lock);
+        sts1_allocate_gl_backing_locked();
+        pthread_mutex_unlock(&g_gl_lock);
+    }
+
+    static uint64_t s_swap_frame = 0;
+    s_swap_frame++;
+    BOOL diag = (s_swap_frame == 1 || s_swap_frame == 5 || s_swap_frame == 60);
+
+    GLint vp[4] = {0, 0, 0, 0};
+    GLint boundFbo = 0;
+    GLenum glErr = GL_NO_ERROR;
+    GLenum fboStatus = 0;
+    uint8_t centerPx[4] = {0, 0, 0, 0};
+    uint8_t q1Px[4] = {0, 0, 0, 0};
+    if (diag) {
+        glErr = glGetError();
+        glGetIntegerv(GL_VIEWPORT, vp);
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &boundFbo);
+        if (g_default_fbo != 0) {
+            if ((GLuint)boundFbo != g_default_fbo) {
+                glBindFramebuffer(GL_FRAMEBUFFER, g_default_fbo);
+            }
+            fboStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+            if (fboStatus == GL_FRAMEBUFFER_COMPLETE && g_drawable_w > 0 && g_drawable_h > 0) {
+                glReadPixels(g_drawable_w / 2, g_drawable_h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, centerPx);
+                glReadPixels(g_drawable_w / 4, g_drawable_h / 4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, q1Px);
+            }
+            if ((GLuint)boundFbo != g_default_fbo) {
+                glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)boundFbo);
+            }
+        }
+    }
+
     glBindRenderbuffer(GL_RENDERBUFFER, g_color_rbo);
-    [g_eagl_ctx presentRenderbuffer:GL_RENDERBUFFER];
+    BOOL presentOk = [g_eagl_ctx presentRenderbuffer:GL_RENDERBUFFER];
+
+    if (diag || !presentOk) {
+        sts1_host_logf(
+            "gl_swap frame=%llu presentOk=%d backing=%d fbo=%u(bound=%d,status=0x%x) vp=(%d,%d,%d,%d) drawable=%dx%d err=0x%x pxCenter=%02x%02x%02x%02x pxQ1=%02x%02x%02x%02x",
+            (unsigned long long)s_swap_frame, presentOk ? 1 : 0, g_backing_valid,
+            g_default_fbo, boundFbo, (unsigned)fboStatus,
+            vp[0], vp[1], vp[2], vp[3],
+            g_drawable_w, g_drawable_h, (unsigned)glErr,
+            centerPx[0], centerPx[1], centerPx[2], centerPx[3],
+            q1Px[0], q1Px[1], q1Px[2], q1Px[3]);
+    }
+    if (s_swap_frame == 1 || s_swap_frame == 60) {
+        uint64_t frameSnap = s_swap_frame;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CGRect wf = g_main_window ? g_main_window.bounds : CGRectZero;
+            CGRect gf = g_gl_view ? g_gl_view.frame : CGRectZero;
+            CGRect lf = g_gl_view ? g_gl_view.layer.bounds : CGRectZero;
+            NSMutableString *subs = [NSMutableString string];
+            if (g_main_window) {
+                for (UIView *sv in g_main_window.subviews) {
+                    [subs appendFormat:@"[%@ h=%d a=%.2f f=%.0fx%.0f] ",
+                     NSStringFromClass([sv class]), sv.hidden ? 1 : 0,
+                     (double)sv.alpha, sv.frame.size.width, sv.frame.size.height];
+                }
+            }
+            sts1_host_logf(
+                "ui_tree frame=%llu winHidden=%d winBounds=%.1fx%.1f glInWin=%d glHidden=%d glAlpha=%.2f glFrame=%.1fx%.1f layerBounds=%.1fx%.1f subs=%s",
+                (unsigned long long)frameSnap,
+                g_main_window ? (g_main_window.hidden ? 1 : 0) : -1, wf.size.width, wf.size.height,
+                (g_gl_view && g_gl_view.window != nil) ? 1 : 0,
+                g_gl_view ? (g_gl_view.hidden ? 1 : 0) : -1,
+                g_gl_view ? (double)g_gl_view.alpha : -1.0,
+                gf.size.width, gf.size.height, lf.size.width, lf.size.height,
+                subs.UTF8String);
+        });
+    }
+
     if (atomic_exchange_explicit(&g_bounds_dirty, 0, memory_order_acq_rel)) {
         pthread_mutex_lock(&g_gl_lock);
         sts1_allocate_gl_backing_locked();
@@ -992,11 +1166,26 @@ static void sts1_install_controller_observers(void) {
     g_drawable_h = (int)llround(g_view_points.height * g_display_scale);
 
     UIWindow *win = [[UIWindow alloc] initWithWindowScene:ws];
+    CGRect sceneBounds = ws.coordinateSpace.bounds;
+    if (CGRectIsEmpty(sceneBounds)) {
+        sceneBounds = ws.screen.bounds;
+    }
+    if (!CGRectIsEmpty(sceneBounds)) {
+        win.frame = sceneBounds;
+    }
     win.backgroundColor = [UIColor colorWithRed:0.06 green:0.05 blue:0.08 alpha:1.0];
     win.rootViewController = [[StS1GLViewController alloc] init];
-    [win makeKeyAndVisible];
     self.window = win;
     g_main_window = win;
+    [win makeKeyAndVisible];
+
+    sts1_host_logf("scene_connect screen=%dx%d scene=%.1fx%.1f win=%.1fx%.1f view=%.1fx%.1f scale=%.2f maxFps=%ld",
+                   g_drawable_w, g_drawable_h,
+                   sceneBounds.size.width, sceneBounds.size.height,
+                   win.bounds.size.width, win.bounds.size.height,
+                   g_gl_view ? g_gl_view.bounds.size.width : -1.0,
+                   g_gl_view ? g_gl_view.bounds.size.height : -1.0,
+                   (double)g_display_scale, (long)maxFps);
 
     pthread_mutex_lock(&g_gl_lock);
     atomic_store_explicit(&g_window_ready, 1, memory_order_release);
