@@ -6,8 +6,12 @@ import com.evacipated.cardcrawl.modthespire.lib.SpirePatch2;
 import com.evacipated.cardcrawl.modthespire.lib.SpireReturn;
 import com.megacrit.cardcrawl.core.DisplayConfig;
 import com.megacrit.cardcrawl.core.Settings;
+import com.megacrit.cardcrawl.screens.DisplayOption;
+import com.megacrit.cardcrawl.screens.options.DropdownMenu;
+import com.megacrit.cardcrawl.screens.options.OptionsPanel;
 
 import java.lang.reflect.Constructor;
+import java.util.ArrayList;
 
 /**
  * Adapts desktop aspect-ratio assumptions (16:9 forced DisplayConfig + narrow/tall letterbox bars)
@@ -150,6 +154,103 @@ public final class DisplayFullscreenPatches {
                 System.out.println("[StS1Compat] Display calibrated: " + w + "x" + h
                         + " scale=" + Settings.scale + " xScale=" + Settings.xScale + " yScale=" + Settings.yScale);
             }
+        }
+    }
+
+    /**
+     * Ensures OptionsPanel resolution list always contains the live device screen resolution so
+     * DropdownMenu initializes selectionBox cleanly on iPhone/iPad displays outside desktop 16:9 whitelists.
+     */
+    public static ArrayList<DisplayOption> ensureLiveDisplayOptions(
+            ArrayList<DisplayOption> options, int liveW, int liveH) {
+        if (options == null) {
+            options = new ArrayList<>();
+        }
+        int targetW = liveW > 0 ? liveW : Math.max(640, Settings.WIDTH);
+        int targetH = liveH > 0 ? liveH : Math.max(480, Settings.HEIGHT);
+        boolean found = false;
+        for (DisplayOption opt : options) {
+            if (opt != null && opt.width == targetW && opt.height == targetH) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            options.add(0, new DisplayOption(targetW, targetH, true));
+        }
+        return options;
+    }
+
+    private static void injectCurrentDeviceOption(ArrayList<DisplayOption> list) {
+        if (list == null) {
+            return;
+        }
+        int w = Gdx.graphics != null && Gdx.graphics.getWidth() > 0 ? Gdx.graphics.getWidth() : Settings.WIDTH;
+        int h = Gdx.graphics != null && Gdx.graphics.getHeight() > 0 ? Gdx.graphics.getHeight() : Settings.HEIGHT;
+        ensureLiveDisplayOptions(list, w, h);
+    }
+
+    @SpirePatch2(
+            clz = OptionsPanel.class,
+            method = "getFullScreenOnlyResolutions",
+            optional = true
+    )
+    public static class FullscreenResolutionsPatch {
+        public static void Postfix(ArrayList<DisplayOption> __result) {
+            injectCurrentDeviceOption(__result);
+        }
+    }
+
+    @SpirePatch2(
+            clz = OptionsPanel.class,
+            method = "getBfsOnlyResolutions",
+            optional = true
+    )
+    public static class BfsResolutionsPatch {
+        public static void Postfix(ArrayList<DisplayOption> __result) {
+            injectCurrentDeviceOption(__result);
+        }
+    }
+
+    @SpirePatch2(
+            clz = OptionsPanel.class,
+            method = "getWindowedAndFullscreenResolutions",
+            optional = true
+    )
+    public static class AllResolutionsPatch {
+        public static void Postfix(ArrayList<DisplayOption> __result) {
+            injectCurrentDeviceOption(__result);
+        }
+    }
+
+    @SpirePatch2(
+            clz = OptionsPanel.class,
+            method = "initalizeDisplayOptionsIfNull",
+            optional = true
+    )
+    public static class EnsureDisplayOptionsNonEmptyPatch {
+        public static void Postfix() {
+            int w = Gdx.graphics != null && Gdx.graphics.getWidth() > 0 ? Gdx.graphics.getWidth() : Settings.WIDTH;
+            int h = Gdx.graphics != null && Gdx.graphics.getHeight() > 0 ? Gdx.graphics.getHeight() : Settings.HEIGHT;
+            Settings.displayOptions = ensureLiveDisplayOptions(Settings.displayOptions, w, h);
+            if (Settings.displayIndex < 0 || Settings.displayIndex >= Settings.displayOptions.size()) {
+                Settings.displayIndex = 0;
+            }
+        }
+    }
+
+    @SpirePatch2(
+            clz = DropdownMenu.class,
+            method = "setSelectedIndex",
+            paramtypez = {int.class},
+            optional = true
+    )
+    public static class EmptyDropdownGuardPatch {
+        public static SpireReturn<Void> Prefix(DropdownMenu __instance) {
+            if (__instance == null || __instance.rows == null || __instance.rows.isEmpty()) {
+                return SpireReturn.Return();
+            }
+            return SpireReturn.Continue();
         }
     }
 }

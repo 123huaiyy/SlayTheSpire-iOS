@@ -8,6 +8,7 @@ import com.megacrit.cardcrawl.cards.AbstractCard;
 import com.megacrit.cardcrawl.characters.AbstractPlayer;
 import com.megacrit.cardcrawl.core.DisplayConfig;
 import com.megacrit.cardcrawl.core.Settings;
+import com.megacrit.cardcrawl.screens.DisplayOption;
 import io.sts1ios.autocompact.ModCompatRewriter;
 import io.sts1ios.autocompact.ModControlStore;
 import io.sts1ios.autocompact.ModCrashSentinel;
@@ -32,6 +33,7 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
@@ -152,6 +154,9 @@ public final class StS1TestSuite {
         DisplayFullscreenPatches.applyResponsiveMetrics(2556, 1179, true);
         check(!Settings.isLetterbox && Settings.WIDTH == 2556 && Settings.HEIGHT == 1179 && Settings.scale > 0.5f,
                 "iPhone 19.5:9 wide screen should keep valid UI scale");
+        ArrayList<DisplayOption> opts = DisplayFullscreenPatches.ensureLiveDisplayOptions(new ArrayList<>(), 2868, 1320);
+        check(opts.size() == 1 && opts.get(0).width == 2868 && opts.get(0).height == 1320,
+                "ensureLiveDisplayOptions must populate live iPhone resolution");
 
         // Restore defaults
         System.clearProperty("sts1.touch.card_retap_action");
@@ -384,8 +389,19 @@ public final class StS1TestSuite {
             int realH = (Integer) realCfg.getClass().getMethod("getHeight").invoke(realCfg);
             check(realW == 2556 && realH == 1179,
                     "Expected real DisplayConfig dimensions 2556x1179, got " + realW + "x" + realH);
+
+            @SuppressWarnings("unchecked")
+            ArrayList<Object> realOpts = (ArrayList<Object>) patchesCls
+                    .getMethod("ensureLiveDisplayOptions", ArrayList.class, int.class, int.class)
+                    .invoke(null, new ArrayList<>(), 2868, 1320);
+            check(realOpts != null && realOpts.size() == 1,
+                    "Expected 1 DisplayOption from real desktop-1.0.jar, got " + realOpts);
+            Object opt0 = realOpts.get(0);
+            String label = (String) opt0.getClass().getMethod("uiString").invoke(opt0);
+            check(label != null && label.contains("2868") && label.contains("1320"),
+                    "Expected DisplayOption uiString for 2868x1320, got: " + label);
         }
-        pass("Verified reflective DisplayConfig instantiation against real desktop-1.0.jar");
+        pass("Verified reflective DisplayConfig & DisplayOption instantiation against real desktop-1.0.jar");
 
         // Run real end-to-end StS1BootMain + ModTheSpire patching dry-run in clean child JVM
         // mirroring iOS main_bridge.m classpath (sts1-boot : gdx-ios-sdl2 : modthespire — NO stubs, NO desktop jar!)
@@ -439,7 +455,8 @@ public final class StS1TestSuite {
             int code = p.waitFor();
             String logText = new String(outBuf.toByteArray(), StandardCharsets.UTF_8);
             check(code == 0 && logText.contains("[MTS-iOS] Dry-run complete before DesktopLauncher.")
-                    && logText.contains("[MTS-iOS] Verified SteamUtils & DesktopControllerManager bytecode shims."),
+                    && logText.contains("[MTS-iOS] Verified SteamUtils & DesktopControllerManager bytecode shims.")
+                    && !logText.contains("Skipped broken @SpirePatch class io.sts1ios."),
                     "E2E StS1BootMain + ModTheSpire dry-run failed (exit=" + code + "):\n" + logText);
 
             // Second run must hit patched-delta cache!

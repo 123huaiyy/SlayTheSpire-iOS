@@ -1,10 +1,15 @@
 package com.megacrit.cardcrawl.core;
 
 import com.badlogic.gdx.graphics.Color;
+import com.megacrit.cardcrawl.screens.DisplayOption;
+
+import java.util.ArrayList;
 
 public class Settings {
     public enum GameLanguage { ENG, ZHS, ZHT, JPN, KOR, DEU, FRA, RUS, SPA }
     public static GameLanguage language = GameLanguage.ENG;
+    public static ArrayList<DisplayOption> displayOptions = new ArrayList<>();
+    public static int displayIndex;
     public static final Color GOLD_COLOR = new Color(1f, 0.85f, 0.25f, 1f);
     public static final Color CREAM_COLOR = new Color(1f, 0.96f, 0.89f, 1f);
     public static boolean isTouchScreen;
