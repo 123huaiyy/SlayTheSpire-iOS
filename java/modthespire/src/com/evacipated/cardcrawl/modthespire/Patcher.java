@@ -293,8 +293,12 @@ public class Patcher {
                     } catch (NoSuchFieldException ignored) {
                     }
 
-                    field.setAccessible(true);
-                    field.set(null, enumValue);
+                    if (java.lang.reflect.Modifier.isFinal(field.getModifiers())) {
+                        ReflectionHelper.setStaticFinalField(field, enumValue);
+                    } else {
+                        field.setAccessible(true);
+                        field.set(null, enumValue);
+                    }
                 }
             }
         }

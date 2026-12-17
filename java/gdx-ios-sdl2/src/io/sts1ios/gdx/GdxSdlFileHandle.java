@@ -103,15 +103,22 @@ public class GdxSdlFileHandle extends FileHandle {
 
     private static InputStream openClasspath(String norm) {
         String p = norm.startsWith("/") ? norm : "/" + norm;
+        String stripped = norm.startsWith("/") ? norm.substring(1) : norm;
         InputStream in = GdxSdlFileHandle.class.getResourceAsStream(p);
         if (in != null) return in;
         ClassLoader cl = Thread.currentThread().getContextClassLoader();
         if (cl != null) {
-            String stripped = norm.startsWith("/") ? norm.substring(1) : norm;
             in = cl.getResourceAsStream(stripped);
             if (in != null) return in;
         }
-        return ClassLoader.getSystemResourceAsStream(norm.startsWith("/") ? norm.substring(1) : norm);
+        if (Gdx.app != null && Gdx.app.getApplicationListener() != null) {
+            ClassLoader appCl = Gdx.app.getApplicationListener().getClass().getClassLoader();
+            if (appCl != null && appCl != cl) {
+                in = appCl.getResourceAsStream(stripped);
+                if (in != null) return in;
+            }
+        }
+        return ClassLoader.getSystemResourceAsStream(stripped);
     }
 
     private static File findCaseInsensitive(File root, String rel) {

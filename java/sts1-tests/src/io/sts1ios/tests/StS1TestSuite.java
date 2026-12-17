@@ -350,6 +350,10 @@ public final class StS1TestSuite {
                             ? FragmentShaderCompat.normalizeVertexShader(src)
                             : FragmentShaderCompat.normalizeFragmentShader(src);
                     check(out != null && !out.isEmpty(), "Empty shader output for " + n);
+                    if (n.endsWith(".fs") || n.endsWith(".frag")) {
+                        check(out.contains("precision mediump float;") || out.contains("precision highp float;"),
+                                "GLES fragment shader must declare float precision: " + n);
+                    }
                     shaderCount++;
                 }
             }
@@ -385,6 +389,9 @@ public final class StS1TestSuite {
                     "--add-opens=java.base/java.net=ALL-UNNAMED",
                     "--add-opens=java.base/jdk.internal.reflect=ALL-UNNAMED",
                     "--add-exports=java.base/jdk.internal.reflect=ALL-UNNAMED",
+                    "--add-opens=java.base/jdk.internal.misc=ALL-UNNAMED",
+                    "--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED",
+                    "-Dsun.misc.unsafe.memory.access=allow",
                     "-Dsts1.ios.documents=" + tmpDocs.getAbsolutePath(),
                     "-Dsts1.ios.mods=" + modsDir.getAbsolutePath(),
                     "-Dsts1.ios.desktop_jar=" + desktopJar.getAbsolutePath(),
@@ -393,6 +400,7 @@ public final class StS1TestSuite {
                     "-cp", cp,
                     "io.sts1ios.boot.StS1BootMain"
             );
+            pb.directory(tmpDocs);
             pb.redirectErrorStream(true);
             Process p = pb.start();
             ByteArrayOutputStream outBuf = new ByteArrayOutputStream();

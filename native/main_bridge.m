@@ -263,6 +263,9 @@ static void *sts1_jvm_thread_entry(void *unused) {
             [@"-Dsts1.ios.desktop_jar=" stringByAppendingString:desktopJar],
             [@"-Dsts1.ios.mts_jar=" stringByAppendingString:mtsJar],
             @"-Djava.system.class.loader=io.sts1ios.boot.StS1SystemClassLoader",
+            @"--enable-native-access=ALL-UNNAMED",
+            @"--sun-misc-unsafe-memory-access=allow",
+            @"-Dsun.misc.unsafe.memory.access=allow",
             @"--add-opens=java.base/java.lang=ALL-UNNAMED",
             @"--add-opens=java.base/java.lang.reflect=ALL-UNNAMED",
             @"--add-opens=java.base/java.util=ALL-UNNAMED",
@@ -270,10 +273,11 @@ static void *sts1_jvm_thread_entry(void *unused) {
             @"--add-opens=java.base/java.net=ALL-UNNAMED",
             @"--add-opens=java.base/java.nio=ALL-UNNAMED",
             @"--add-opens=java.base/sun.nio.ch=ALL-UNNAMED",
-            @"--add-opens=java.base/sun.misc=ALL-UNNAMED",
+            @"--add-opens=jdk.unsupported/sun.misc=ALL-UNNAMED",
             @"--add-opens=java.base/jdk.internal.loader=ALL-UNNAMED",
             @"--add-opens=java.base/jdk.internal.reflect=ALL-UNNAMED",
             @"--add-exports=java.base/jdk.internal.reflect=ALL-UNNAMED",
+            @"--add-opens=java.base/jdk.internal.misc=ALL-UNNAMED",
             @"--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED"
         ] mutableCopy];
 
@@ -332,19 +336,38 @@ static void *sts1_jvm_thread_entry(void *unused) {
             (*env)->ExceptionClear(env);
             NSString *detail = @"请点击「查看运行日志」或查看 Documents/sts1-ios.log 获取详细堆栈。";
             if (exc) {
+                NSMutableString *chain = [NSMutableString string];
                 jclass objCls = (*env)->FindClass(env, "java/lang/Object");
+                jclass thrCls = (*env)->FindClass(env, "java/lang/Throwable");
                 jmethodID toStr = objCls ? (*env)->GetMethodID(env, objCls, "toString", "()Ljava/lang/String;") : NULL;
-                if (toStr) {
-                    jstring js = (jstring)(*env)->CallObjectMethod(env, exc, toStr);
-                    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); js = NULL; }
-                    if (js) {
-                        const char *utf = (*env)->GetStringUTFChars(env, js, NULL);
-                        if (utf) {
-                            detail = [NSString stringWithFormat:@"%s\n\n请查看「运行日志」获取完整堆栈。", utf];
-                            (*env)->ReleaseStringUTFChars(env, js, utf);
+                jmethodID getCause = thrCls ? (*env)->GetMethodID(env, thrCls, "getCause", "()Ljava/lang/Throwable;") : NULL;
+                jthrowable cur = (jthrowable)(*env)->NewLocalRef(env, exc);
+                int depth = 0;
+                while (cur && depth < 5) {
+                    if (toStr) {
+                        jstring js = (jstring)(*env)->CallObjectMethod(env, cur, toStr);
+                        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); js = NULL; }
+                        if (js) {
+                            const char *utf = (*env)->GetStringUTFChars(env, js, NULL);
+                            if (utf) {
+                                if (depth > 0) [chain appendString:@"\nCaused by: "];
+                                [chain appendFormat:@"%s", utf];
+                                (*env)->ReleaseStringUTFChars(env, js, utf);
+                            }
+                            (*env)->DeleteLocalRef(env, js);
                         }
-                        (*env)->DeleteLocalRef(env, js);
                     }
+                    jthrowable next = getCause ? (jthrowable)(*env)->CallObjectMethod(env, cur, getCause) : NULL;
+                    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); next = NULL; }
+                    (*env)->DeleteLocalRef(env, cur);
+                    cur = next;
+                    depth++;
+                }
+                if (cur) (*env)->DeleteLocalRef(env, cur);
+                if (objCls) (*env)->DeleteLocalRef(env, objCls);
+                if (thrCls) (*env)->DeleteLocalRef(env, thrCls);
+                if (chain.length > 0) {
+                    detail = [NSString stringWithFormat:@"%@\n\n请查看「运行日志」获取完整堆栈。", chain];
                 }
                 (*env)->DeleteLocalRef(env, exc);
             }

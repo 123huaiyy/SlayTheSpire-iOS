@@ -21,5 +21,6 @@ runtime/
 java/build/
 java/libs/cache/
 local-tools/
+sendToDevs/
 .DS_Store
 Thumbs.db

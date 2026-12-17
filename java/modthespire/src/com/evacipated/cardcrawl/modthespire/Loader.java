@@ -415,9 +415,13 @@ public class Loader
         } catch (MissingDependencyException | DuplicateModIDException | MissingModIDException e) {
             System.err.println("ERROR: " + e.getMessage());
             GdxSdlNatives.showFatalError("模组依赖校验失败", e.getMessage());
-        } catch (Exception e) {
+        } catch (Throwable e) {
             e.printStackTrace();
-            GdxSdlNatives.showFatalError("ModTheSpire 运行出错", String.valueOf(e.getMessage()));
+            String msg = e.toString();
+            if (e.getCause() != null) {
+                msg += "\nCaused by: " + e.getCause().toString();
+            }
+            GdxSdlNatives.showFatalError("ModTheSpire 运行出错", msg);
         }
     }
 

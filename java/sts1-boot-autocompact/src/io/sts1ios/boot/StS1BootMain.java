@@ -184,9 +184,22 @@ public final class StS1BootMain {
         } catch (Throwable t) {
             Throwable cause = t.getCause() != null ? t.getCause() : t;
             cause.printStackTrace();
-            GdxSdlNatives.showFatalError("ModTheSpire 启动失败", String.valueOf(cause.getMessage()));
+            GdxSdlNatives.showFatalError("ModTheSpire 启动失败", formatThrowableChain(cause));
             throw cause;
         }
+    }
+
+    private static String formatThrowableChain(Throwable t) {
+        StringBuilder sb = new StringBuilder();
+        Throwable cur = t;
+        int depth = 0;
+        while (cur != null && depth < 5) {
+            if (depth > 0) sb.append("\nCaused by: ");
+            sb.append(cur.toString());
+            cur = cur.getCause();
+            depth++;
+        }
+        return sb.toString();
     }
 
     private static List<DiscoveredJar> scanModJars(File modsDir) {
