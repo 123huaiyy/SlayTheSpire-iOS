@@ -6,6 +6,7 @@ import com.evacipated.cardcrawl.modthespire.MTSClassPool;
 import com.evacipated.cardcrawl.modthespire.ReflectionHelper;
 import com.megacrit.cardcrawl.cards.AbstractCard;
 import com.megacrit.cardcrawl.characters.AbstractPlayer;
+import com.megacrit.cardcrawl.core.DisplayConfig;
 import com.megacrit.cardcrawl.core.Settings;
 import io.sts1ios.autocompact.ModCompatRewriter;
 import io.sts1ios.autocompact.ModControlStore;
@@ -142,6 +143,9 @@ public final class StS1TestSuite {
                 "Enemy intent tooltip should show when idle");
 
         // Responsive fullscreen math on iPad 4:3, iPhone 19.5:9, Duo
+        DisplayConfig cfg = DisplayFullscreenPatches.createDisplayConfig(2556, 1179, 60);
+        check(cfg != null && cfg.getWidth() == 2556 && cfg.getHeight() == 1179 && cfg.getMaxFPS() == 60,
+                "DisplayFullscreenPatches.createDisplayConfig must construct private-ctor DisplayConfig via reflection");
         DisplayFullscreenPatches.applyResponsiveMetrics(2048, 1536, true);
         check(!Settings.isLetterbox && Settings.WIDTH == 2048 && Settings.HEIGHT == 1536,
                 "iPad 4:3 should run fullscreen without letterboxing");
@@ -360,6 +364,28 @@ public final class StS1TestSuite {
         }
         check(shaderCount > 0, "Expected real shaders in desktop-1.0.jar");
         pass("Verified all " + shaderCount + " real V2.3.3 desktop-1.0.jar shaders via FragmentShaderCompat");
+
+        int auditedClasses = BytecodeVisibilityVerifier.verifyAgainstDesktopJar(desktopJar);
+        check(auditedClasses > 20, "Expected bytecode audit to scan built iOS/MTS/compat classes");
+        pass("Verified ASM member visibility across all " + auditedClasses + " built classes vs real desktop-1.0.jar");
+
+        // Verify LiveDisplayConfigPatch / DisplayFullscreenPatches against REAL DisplayConfig inside desktop-1.0.jar
+        try (URLClassLoader realGameCl = new URLClassLoader(new URL[]{
+                new File("java/build/gdx-ios-sdl2.jar").toURI().toURL(),
+                new File("java/build/modthespire.jar").toURI().toURL(),
+                new File("java/build/sts1-runtime-compat.jar").toURI().toURL(),
+                desktopJar.toURI().toURL()
+        }, StS1TestSuite.class.getClassLoader().getParent())) {
+            Class<?> patchesCls = Class.forName("io.sts1ios.compat.DisplayFullscreenPatches", true, realGameCl);
+            Object realCfg = patchesCls.getMethod("createDisplayConfig", int.class, int.class, int.class)
+                    .invoke(null, 2556, 1179, 60);
+            check(realCfg != null, "Real desktop-1.0.jar DisplayConfig reflective construction must succeed");
+            int realW = (Integer) realCfg.getClass().getMethod("getWidth").invoke(realCfg);
+            int realH = (Integer) realCfg.getClass().getMethod("getHeight").invoke(realCfg);
+            check(realW == 2556 && realH == 1179,
+                    "Expected real DisplayConfig dimensions 2556x1179, got " + realW + "x" + realH);
+        }
+        pass("Verified reflective DisplayConfig instantiation against real desktop-1.0.jar");
 
         // Run real end-to-end StS1BootMain + ModTheSpire patching dry-run in clean child JVM
         // mirroring iOS main_bridge.m classpath (sts1-boot : gdx-ios-sdl2 : modthespire — NO stubs, NO desktop jar!)

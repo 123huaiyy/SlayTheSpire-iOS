@@ -8,9 +8,7 @@ public class DisplayConfig {
     private boolean wfs = true;
     private boolean vsync = true;
 
-    public DisplayConfig() {}
-
-    public DisplayConfig(int width, int height, int fpsLimit, boolean isFullscreen, boolean wfs, boolean vsync) {
+    private DisplayConfig(int width, int height, int fpsLimit, boolean isFullscreen, boolean wfs, boolean vsync) {
         this.width = width;
         this.height = height;
         this.fps_limit = fpsLimit;
@@ -20,7 +18,7 @@ public class DisplayConfig {
     }
 
     public static DisplayConfig readConfig() {
-        return new DisplayConfig();
+        return new DisplayConfig(1280, 720, 60, true, true, true);
     }
 
     public static void writeDisplayConfigFile(int w, int h, int fps, boolean fs, boolean wfs, boolean vsync) {}

@@ -7,6 +7,8 @@ import com.evacipated.cardcrawl.modthespire.lib.SpireReturn;
 import com.megacrit.cardcrawl.core.DisplayConfig;
 import com.megacrit.cardcrawl.core.Settings;
 
+import java.lang.reflect.Constructor;
+
 /**
  * Adapts desktop aspect-ratio assumptions (16:9 forced DisplayConfig + narrow/tall letterbox bars)
  * to iPhone (19.5:9 / 21:9), iPad (4:3), and unfolded displays cleanly without ugly borders.
@@ -91,6 +93,27 @@ public final class DisplayFullscreenPatches {
         Settings.UI_SNAP_THRESHOLD = 1.0f * Settings.scale;
     }
 
+    private static volatile Constructor<DisplayConfig> displayConfigCtor;
+
+    /**
+     * Constructs a real DisplayConfig via reflection because its 6-arg constructor is private in desktop-1.0.jar.
+     */
+    public static DisplayConfig createDisplayConfig(int w, int h, int fps) {
+        try {
+            Constructor<DisplayConfig> ctor = displayConfigCtor;
+            if (ctor == null) {
+                ctor = DisplayConfig.class.getDeclaredConstructor(
+                        int.class, int.class, int.class, boolean.class, boolean.class, boolean.class);
+                ctor.setAccessible(true);
+                displayConfigCtor = ctor;
+            }
+            return ctor.newInstance(w, h, fps, true, true, true);
+        } catch (Throwable t) {
+            System.err.println("[StS1Compat] Failed to instantiate DisplayConfig via reflection: " + t);
+            return null;
+        }
+    }
+
     @SpirePatch2(
             clz = DisplayConfig.class,
             method = "readConfig",
@@ -104,7 +127,8 @@ public final class DisplayFullscreenPatches {
             int w = Math.max(640, Gdx.graphics.getWidth());
             int h = Math.max(480, Gdx.graphics.getHeight());
             int fps = StS1CompatMod.readIntProp("sts1.fps.limit", 60, 15, 120);
-            return SpireReturn.Return(new DisplayConfig(w, h, fps, true, true, true));
+            DisplayConfig cfg = createDisplayConfig(w, h, fps);
+            return cfg != null ? SpireReturn.Return(cfg) : SpireReturn.Continue();
         }
     }
 

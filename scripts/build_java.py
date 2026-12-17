@@ -300,7 +300,7 @@ def main():
             cmd.append(f"-Dsts1.test.desktop_jar={args.game_jar}")
         cmd += ["-cp", test_cp, "io.sts1ios.tests.StS1TestSuite"]
         print(f"[test] running StS1TestSuite...")
-        subprocess.run(cmd, check=True)
+        subprocess.run(cmd, cwd=str(ROOT), check=True)
 
 
 if __name__ == "__main__":

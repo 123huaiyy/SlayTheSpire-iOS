@@ -56,6 +56,6 @@ public class Settings {
     public static float UI_SNAP_THRESHOLD;
     public static float FOUR_BY_THREE_OFFSET_Y;
     public static boolean SHOW_DMG_SUM;
-    public static void initializeDisplay() {}
-    public static void initializeGamePref(boolean isController) {}
+    private static void initializeDisplay() {}
+    private static void initializeGamePref(boolean isController) {}
 }

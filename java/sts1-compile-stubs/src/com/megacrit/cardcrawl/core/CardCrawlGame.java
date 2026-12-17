@@ -10,7 +10,7 @@ public class CardCrawlGame {
     public static Object displayTimer;
     public static MainMenuScreen mainMenuScreen = new MainMenuScreen();
     public static CharacterManager characterManager = new CharacterManager();
-    public OrthographicCamera camera = new OrthographicCamera();
+    private OrthographicCamera camera = new OrthographicCamera();
     public void create() {}
     public void render() {}
     public void update() {}

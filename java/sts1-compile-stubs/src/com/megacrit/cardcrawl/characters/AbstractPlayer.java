@@ -17,13 +17,13 @@ public class AbstractPlayer {
     public boolean isDraggingCard;
     public boolean isHoveringDropZone;
     public boolean inSingleTargetMode;
-    public AbstractMonster hoveredMonster;
-    public int touchscreenInspectCount;
+    private AbstractMonster hoveredMonster;
+    private int touchscreenInspectCount;
 
     public CharStat getCharStat() { return new CharStat(); }
     public void releaseCard() {}
-    public void clickAndDragCards() {}
-    public void playCard() {}
+    private boolean clickAndDragCards() { return false; }
+    private void playCard() {}
     public void updateInput() {}
-    public void updateSingleTargetInput() {}
+    private void updateSingleTargetInput() {}
 }
