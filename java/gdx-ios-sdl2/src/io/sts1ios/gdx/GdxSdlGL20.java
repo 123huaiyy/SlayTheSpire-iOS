@@ -4,24 +4,81 @@ import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.utils.BufferUtils;
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.CharBuffer;
+import java.nio.DoubleBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
+import java.nio.LongBuffer;
 import java.nio.ShortBuffer;
 
 public class GdxSdlGL20 implements GL20 {
-    private final ByteBuffer singleIntTmp = BufferUtils.newUnsafeByteBuffer(64);
-    private ByteBuffer scratchBuf = BufferUtils.newUnsafeByteBuffer(64 * 1024);
+    private static final int DEFAULT_SCRATCH_BYTES = 64 * 1024;
+    private final boolean useUnsafeBufferUtils;
+    private ByteBuffer scratchBuf;
+    private ByteBuffer scratchBuf2;
 
-    protected static final class DirectSlice {
-        final Buffer direct;
-        final int byteOffset;
+    public GdxSdlGL20() {
+        this(true);
+    }
+
+    /** Host-JVM test constructor that avoids native BufferUtils JNI calls. */
+    public static GdxSdlGL20 createForHostTest() {
+        return new GdxSdlGL20(false);
+    }
+
+    private GdxSdlGL20(boolean useUnsafeBufferUtils) {
+        this.useUnsafeBufferUtils = useUnsafeBufferUtils;
+        this.scratchBuf = allocDirect(DEFAULT_SCRATCH_BYTES);
+    }
+
+    public static final class DirectSlice {
+        public final Buffer direct;
+        public final int byteOffset;
         DirectSlice(Buffer direct, int byteOffset) {
             this.direct = direct;
             this.byteOffset = byteOffset;
         }
     }
 
+    private ByteBuffer allocDirect(int bytes) {
+        if (useUnsafeBufferUtils) {
+            return BufferUtils.newUnsafeByteBuffer(bytes);
+        }
+        return ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder());
+    }
+
+    private void freeDirect(ByteBuffer buf) {
+        if (buf != null && useUnsafeBufferUtils) {
+            BufferUtils.disposeUnsafeByteBuffer(buf);
+        }
+    }
+
+    private ByteBuffer ensureScratch(int minBytes, boolean secondary) {
+        ByteBuffer cur = secondary ? scratchBuf2 : scratchBuf;
+        int capNeeded = Math.max(minBytes, DEFAULT_SCRATCH_BYTES);
+        if (cur == null || cur.capacity() < minBytes) {
+            ByteBuffer next = allocDirect(capNeeded);
+            freeDirect(cur);
+            cur = next;
+            if (secondary) {
+                scratchBuf2 = cur;
+            } else {
+                scratchBuf = cur;
+            }
+        }
+        if (cur.order() != ByteOrder.nativeOrder()) {
+            cur.order(ByteOrder.nativeOrder());
+        }
+        cur.clear();
+        return cur;
+    }
+
     private DirectSlice toDirect(Buffer buf) {
+        return toDirect(buf, false);
+    }
+
+    private DirectSlice toDirect(Buffer buf, boolean secondary) {
         if (buf == null) return new DirectSlice(null, 0);
         int elemShift = elementShift(buf);
         int byteOff = buf.position() << elemShift;
@@ -30,43 +87,154 @@ public class GdxSdlGL20 implements GL20 {
         }
         int remainingBytes = buf.remaining() << elemShift;
         if (remainingBytes <= 0) {
-            scratchBuf.position(0).limit(0);
-            return new DirectSlice(scratchBuf, 0);
+            ByteBuffer dst = ensureScratch(0, secondary);
+            dst.position(0).limit(0);
+            return new DirectSlice(dst, 0);
         }
-        if (scratchBuf.capacity() < remainingBytes) {
-            BufferUtils.disposeUnsafeByteBuffer(scratchBuf);
-            scratchBuf = BufferUtils.newUnsafeByteBuffer(Math.max(remainingBytes, 64 * 1024));
+        // BufferUtils.copy(Buffer, Buffer, int) calls GetDirectBufferAddress on src and segfaults
+        // on non-direct heap buffers (e.g. FloatBuffer.wrap). Copy in Java via duplicate/array instead.
+        ByteBuffer dst = ensureScratch(remainingBytes, secondary);
+        copyNonDirectToDirect(buf, dst);
+        dst.position(0).limit(remainingBytes);
+        return new DirectSlice(dst, 0);
+    }
+
+    private DirectSlice floatArrayToDirect(float[] v, int off, int count) {
+        if (v == null) return new DirectSlice(null, 0);
+        if (count <= 0) {
+            ByteBuffer dst = ensureScratch(0, false);
+            dst.position(0).limit(0);
+            return new DirectSlice(dst, 0);
         }
-        scratchBuf.clear();
-        BufferUtils.copy(buf, scratchBuf, buf.remaining());
-        scratchBuf.position(0).limit(remainingBytes);
-        return new DirectSlice(scratchBuf, 0);
+        int bytes = count << 2;
+        ByteBuffer dst = ensureScratch(bytes, false);
+        dst.asFloatBuffer().put(v, off, count);
+        dst.position(0).limit(bytes);
+        return new DirectSlice(dst, 0);
+    }
+
+    private DirectSlice intArrayToDirect(int[] v, int off, int count) {
+        if (v == null) return new DirectSlice(null, 0);
+        if (count <= 0) {
+            ByteBuffer dst = ensureScratch(0, false);
+            dst.position(0).limit(0);
+            return new DirectSlice(dst, 0);
+        }
+        int bytes = count << 2;
+        ByteBuffer dst = ensureScratch(bytes, false);
+        dst.asIntBuffer().put(v, off, count);
+        dst.position(0).limit(bytes);
+        return new DirectSlice(dst, 0);
+    }
+
+    static void copyNonDirectToDirect(Buffer src, ByteBuffer dst) {
+        if (dst.order() != ByteOrder.nativeOrder()) {
+            dst.order(ByteOrder.nativeOrder());
+        }
+        dst.clear();
+        if (src instanceof ByteBuffer) {
+            ByteBuffer bs = (ByteBuffer) src;
+            if (bs.hasArray()) {
+                dst.put(bs.array(), bs.arrayOffset() + bs.position(), bs.remaining());
+            } else {
+                dst.put(bs.duplicate());
+            }
+        } else if (src instanceof FloatBuffer) {
+            FloatBuffer fs = (FloatBuffer) src;
+            if (fs.hasArray()) {
+                dst.asFloatBuffer().put(fs.array(), fs.arrayOffset() + fs.position(), fs.remaining());
+            } else {
+                dst.asFloatBuffer().put(fs.duplicate());
+            }
+        } else if (src instanceof IntBuffer) {
+            IntBuffer is = (IntBuffer) src;
+            if (is.hasArray()) {
+                dst.asIntBuffer().put(is.array(), is.arrayOffset() + is.position(), is.remaining());
+            } else {
+                dst.asIntBuffer().put(is.duplicate());
+            }
+        } else if (src instanceof ShortBuffer) {
+            ShortBuffer ss = (ShortBuffer) src;
+            if (ss.hasArray()) {
+                dst.asShortBuffer().put(ss.array(), ss.arrayOffset() + ss.position(), ss.remaining());
+            } else {
+                dst.asShortBuffer().put(ss.duplicate());
+            }
+        } else if (src instanceof DoubleBuffer) {
+            DoubleBuffer ds = (DoubleBuffer) src;
+            if (ds.hasArray()) {
+                dst.asDoubleBuffer().put(ds.array(), ds.arrayOffset() + ds.position(), ds.remaining());
+            } else {
+                dst.asDoubleBuffer().put(ds.duplicate());
+            }
+        } else if (src instanceof LongBuffer) {
+            LongBuffer ls = (LongBuffer) src;
+            if (ls.hasArray()) {
+                dst.asLongBuffer().put(ls.array(), ls.arrayOffset() + ls.position(), ls.remaining());
+            } else {
+                dst.asLongBuffer().put(ls.duplicate());
+            }
+        } else if (src instanceof CharBuffer) {
+            CharBuffer cs = (CharBuffer) src;
+            if (cs.hasArray()) {
+                dst.asCharBuffer().put(cs.array(), cs.arrayOffset() + cs.position(), cs.remaining());
+            } else {
+                dst.asCharBuffer().put(cs.duplicate());
+            }
+        } else {
+            throw new IllegalArgumentException("Unsupported non-direct Buffer type: " + src.getClass().getName());
+        }
     }
 
     private static int elementShift(Buffer b) {
         if (b instanceof ByteBuffer) return 0;
-        if (b instanceof ShortBuffer) return 1;
+        if (b instanceof ShortBuffer || b instanceof CharBuffer) return 1;
         if (b instanceof IntBuffer || b instanceof FloatBuffer) return 2;
+        if (b instanceof LongBuffer || b instanceof DoubleBuffer) return 3;
         return 0;
     }
 
-    private static void copyBackIfNonDirect(Buffer dst, Buffer srcDirect) {
+    static void copyBackIfNonDirect(Buffer dst, Buffer srcDirect) {
         if (dst == null || dst.isDirect() || srcDirect == null) return;
         int pos = dst.position();
         srcDirect.rewind();
-        if (dst instanceof IntBuffer && srcDirect instanceof ByteBuffer) {
-            IntBuffer ib = ((ByteBuffer) srcDirect).asIntBuffer();
+        if (!(srcDirect instanceof ByteBuffer)) return;
+        ByteBuffer sb = (ByteBuffer) srcDirect;
+        if (sb.order() != ByteOrder.nativeOrder()) {
+            sb.order(ByteOrder.nativeOrder());
+        }
+        if (dst instanceof IntBuffer) {
+            IntBuffer ib = sb.asIntBuffer();
             int n = Math.min(dst.remaining(), ib.remaining());
             for (int i = 0; i < n; i++) ((IntBuffer) dst).put(pos + i, ib.get(i));
-        } else if (dst instanceof FloatBuffer && srcDirect instanceof ByteBuffer) {
-            FloatBuffer fb = ((ByteBuffer) srcDirect).asFloatBuffer();
+        } else if (dst instanceof FloatBuffer) {
+            FloatBuffer fb = sb.asFloatBuffer();
             int n = Math.min(dst.remaining(), fb.remaining());
             for (int i = 0; i < n; i++) ((FloatBuffer) dst).put(pos + i, fb.get(i));
-        } else if (dst instanceof ByteBuffer && srcDirect instanceof ByteBuffer) {
-            ByteBuffer bb = (ByteBuffer) srcDirect;
-            int n = Math.min(dst.remaining(), bb.remaining());
-            for (int i = 0; i < n; i++) ((ByteBuffer) dst).put(pos + i, bb.get(i));
+        } else if (dst instanceof ShortBuffer) {
+            ShortBuffer shb = sb.asShortBuffer();
+            int n = Math.min(dst.remaining(), shb.remaining());
+            for (int i = 0; i < n; i++) ((ShortBuffer) dst).put(pos + i, shb.get(i));
+        } else if (dst instanceof ByteBuffer) {
+            int n = Math.min(dst.remaining(), sb.remaining());
+            for (int i = 0; i < n; i++) ((ByteBuffer) dst).put(pos + i, sb.get(i));
         }
+    }
+
+    public DirectSlice toDirectSliceForTest(Buffer buf, boolean secondary) {
+        return toDirect(buf, secondary);
+    }
+
+    public DirectSlice floatArrayToDirectForTest(float[] v, int off, int count) {
+        return floatArrayToDirect(v, off, count);
+    }
+
+    public DirectSlice intArrayToDirectForTest(int[] v, int off, int count) {
+        return intArrayToDirect(v, off, count);
+    }
+
+    public static void copyBackForTest(Buffer dst, Buffer srcDirect) {
+        copyBackIfNonDirect(dst, srcDirect);
     }
 
     // ---- LibGDX GL20 Interface ----
@@ -192,19 +360,19 @@ public class GdxSdlGL20 implements GL20 {
     @Override public int glGenRenderbuffer() { return GdxSdlGL20Native.glGenRenderbuffer(); }
     @Override public void glGenRenderbuffers(int n, IntBuffer rbs) { DirectSlice s = toDirect(rbs); GdxSdlGL20Native.glGenRenderbuffers(n, s.direct, s.byteOffset); copyBackIfNonDirect(rbs, s.direct); }
     @Override public String glGetActiveAttrib(int p, int i, IntBuffer size, Buffer type) {
-        DirectSlice ss = toDirect(size); DirectSlice st = toDirect(type);
+        DirectSlice ss = toDirect(size, false); DirectSlice st = toDirect(type, true);
         String r = GdxSdlGL20Native.glGetActiveAttrib(p, i, ss.direct, ss.byteOffset, st.direct, st.byteOffset);
         copyBackIfNonDirect(size, ss.direct); copyBackIfNonDirect(type, st.direct);
         return r;
     }
     @Override public String glGetActiveUniform(int p, int i, IntBuffer size, Buffer type) {
-        DirectSlice ss = toDirect(size); DirectSlice st = toDirect(type);
+        DirectSlice ss = toDirect(size, false); DirectSlice st = toDirect(type, true);
         String r = GdxSdlGL20Native.glGetActiveUniform(p, i, ss.direct, ss.byteOffset, st.direct, st.byteOffset);
         copyBackIfNonDirect(size, ss.direct); copyBackIfNonDirect(type, st.direct);
         return r;
     }
     @Override public void glGetAttachedShaders(int p, int max, Buffer count, IntBuffer sh) {
-        DirectSlice sc = toDirect(count); DirectSlice ssh = toDirect(sh);
+        DirectSlice sc = toDirect(count, false); DirectSlice ssh = toDirect(sh, true);
         GdxSdlGL20Native.glGetAttachedShaders(p, max, sc.direct, sc.byteOffset, ssh.direct, ssh.byteOffset);
         copyBackIfNonDirect(count, sc.direct); copyBackIfNonDirect(sh, ssh.direct);
     }
@@ -219,7 +387,7 @@ public class GdxSdlGL20 implements GL20 {
     @Override public void glGetShaderiv(int sh, int pn, IntBuffer params) { DirectSlice s = toDirect(params); GdxSdlGL20Native.glGetShaderiv(sh, pn, s.direct, s.byteOffset); copyBackIfNonDirect(params, s.direct); }
     @Override public String glGetShaderInfoLog(int sh) { return GdxSdlGL20Native.glGetShaderInfoLog(sh); }
     @Override public void glGetShaderPrecisionFormat(int st, int pt, IntBuffer r, IntBuffer p) {
-        DirectSlice sr = toDirect(r); DirectSlice sp = toDirect(p);
+        DirectSlice sr = toDirect(r, false); DirectSlice sp = toDirect(p, true);
         GdxSdlGL20Native.glGetShaderPrecisionFormat(st, pt, sr.direct, sr.byteOffset, sp.direct, sp.byteOffset);
         copyBackIfNonDirect(r, sr.direct); copyBackIfNonDirect(p, sp.direct);
     }
@@ -243,7 +411,7 @@ public class GdxSdlGL20 implements GL20 {
     @Override public void glRenderbufferStorage(int t, int ifmt, int w, int h) { GdxSdlGL20Native.glRenderbufferStorage(t, ifmt, w, h); }
     @Override public void glSampleCoverage(float v, boolean inv) { GdxSdlGL20Native.glSampleCoverage(v, inv); }
     @Override public void glShaderBinary(int n, IntBuffer sh, int fmt, Buffer bin, int len) {
-        DirectSlice ss = toDirect(sh); DirectSlice sb = toDirect(bin);
+        DirectSlice ss = toDirect(sh, false); DirectSlice sb = toDirect(bin, true);
         GdxSdlGL20Native.glShaderBinary(n, ss.direct, ss.byteOffset, fmt, sb.direct, sb.byteOffset, len);
     }
     @Override public void glShaderSource(int shader, String string) {
@@ -258,34 +426,34 @@ public class GdxSdlGL20 implements GL20 {
     @Override public void glTexParameteriv(int t, int pn, IntBuffer p) { DirectSlice s = toDirect(p); GdxSdlGL20Native.glTexParameteriv(t, pn, s.direct, s.byteOffset); }
     @Override public void glUniform1f(int l, float x) { GdxSdlGL20Native.glUniform1f(l, x); }
     @Override public void glUniform1fv(int l, int count, FloatBuffer v) { DirectSlice s = toDirect(v); GdxSdlGL20Native.glUniform1fv(l, count, s.direct, s.byteOffset); }
-    @Override public void glUniform1fv(int l, int count, float[] v, int off) { DirectSlice s = toDirect(FloatBuffer.wrap(v, off, count)); GdxSdlGL20Native.glUniform1fv(l, count, s.direct, s.byteOffset); }
+    @Override public void glUniform1fv(int l, int count, float[] v, int off) { DirectSlice s = floatArrayToDirect(v, off, count); GdxSdlGL20Native.glUniform1fv(l, count, s.direct, s.byteOffset); }
     @Override public void glUniform1i(int l, int x) { GdxSdlGL20Native.glUniform1i(l, x); }
     @Override public void glUniform1iv(int l, int count, IntBuffer v) { DirectSlice s = toDirect(v); GdxSdlGL20Native.glUniform1iv(l, count, s.direct, s.byteOffset); }
-    @Override public void glUniform1iv(int l, int count, int[] v, int off) { DirectSlice s = toDirect(IntBuffer.wrap(v, off, count)); GdxSdlGL20Native.glUniform1iv(l, count, s.direct, s.byteOffset); }
+    @Override public void glUniform1iv(int l, int count, int[] v, int off) { DirectSlice s = intArrayToDirect(v, off, count); GdxSdlGL20Native.glUniform1iv(l, count, s.direct, s.byteOffset); }
     @Override public void glUniform2f(int l, float x, float y) { GdxSdlGL20Native.glUniform2f(l, x, y); }
     @Override public void glUniform2fv(int l, int count, FloatBuffer v) { DirectSlice s = toDirect(v); GdxSdlGL20Native.glUniform2fv(l, count, s.direct, s.byteOffset); }
-    @Override public void glUniform2fv(int l, int count, float[] v, int off) { DirectSlice s = toDirect(FloatBuffer.wrap(v, off, count * 2)); GdxSdlGL20Native.glUniform2fv(l, count, s.direct, s.byteOffset); }
+    @Override public void glUniform2fv(int l, int count, float[] v, int off) { DirectSlice s = floatArrayToDirect(v, off, count * 2); GdxSdlGL20Native.glUniform2fv(l, count, s.direct, s.byteOffset); }
     @Override public void glUniform2i(int l, int x, int y) { GdxSdlGL20Native.glUniform2i(l, x, y); }
     @Override public void glUniform2iv(int l, int count, IntBuffer v) { DirectSlice s = toDirect(v); GdxSdlGL20Native.glUniform2iv(l, count, s.direct, s.byteOffset); }
-    @Override public void glUniform2iv(int l, int count, int[] v, int off) { DirectSlice s = toDirect(IntBuffer.wrap(v, off, count * 2)); GdxSdlGL20Native.glUniform2iv(l, count, s.direct, s.byteOffset); }
+    @Override public void glUniform2iv(int l, int count, int[] v, int off) { DirectSlice s = intArrayToDirect(v, off, count * 2); GdxSdlGL20Native.glUniform2iv(l, count, s.direct, s.byteOffset); }
     @Override public void glUniform3f(int l, float x, float y, float z) { GdxSdlGL20Native.glUniform3f(l, x, y, z); }
     @Override public void glUniform3fv(int l, int count, FloatBuffer v) { DirectSlice s = toDirect(v); GdxSdlGL20Native.glUniform3fv(l, count, s.direct, s.byteOffset); }
-    @Override public void glUniform3fv(int l, int count, float[] v, int off) { DirectSlice s = toDirect(FloatBuffer.wrap(v, off, count * 3)); GdxSdlGL20Native.glUniform3fv(l, count, s.direct, s.byteOffset); }
+    @Override public void glUniform3fv(int l, int count, float[] v, int off) { DirectSlice s = floatArrayToDirect(v, off, count * 3); GdxSdlGL20Native.glUniform3fv(l, count, s.direct, s.byteOffset); }
     @Override public void glUniform3i(int l, int x, int y, int z) { GdxSdlGL20Native.glUniform3i(l, x, y, z); }
     @Override public void glUniform3iv(int l, int count, IntBuffer v) { DirectSlice s = toDirect(v); GdxSdlGL20Native.glUniform3iv(l, count, s.direct, s.byteOffset); }
-    @Override public void glUniform3iv(int l, int count, int[] v, int off) { DirectSlice s = toDirect(IntBuffer.wrap(v, off, count * 3)); GdxSdlGL20Native.glUniform3iv(l, count, s.direct, s.byteOffset); }
+    @Override public void glUniform3iv(int l, int count, int[] v, int off) { DirectSlice s = intArrayToDirect(v, off, count * 3); GdxSdlGL20Native.glUniform3iv(l, count, s.direct, s.byteOffset); }
     @Override public void glUniform4f(int l, float x, float y, float z, float w) { GdxSdlGL20Native.glUniform4f(l, x, y, z, w); }
     @Override public void glUniform4fv(int l, int count, FloatBuffer v) { DirectSlice s = toDirect(v); GdxSdlGL20Native.glUniform4fv(l, count, s.direct, s.byteOffset); }
-    @Override public void glUniform4fv(int l, int count, float[] v, int off) { DirectSlice s = toDirect(FloatBuffer.wrap(v, off, count * 4)); GdxSdlGL20Native.glUniform4fv(l, count, s.direct, s.byteOffset); }
+    @Override public void glUniform4fv(int l, int count, float[] v, int off) { DirectSlice s = floatArrayToDirect(v, off, count * 4); GdxSdlGL20Native.glUniform4fv(l, count, s.direct, s.byteOffset); }
     @Override public void glUniform4i(int l, int x, int y, int z, int w) { GdxSdlGL20Native.glUniform4i(l, x, y, z, w); }
     @Override public void glUniform4iv(int l, int count, IntBuffer v) { DirectSlice s = toDirect(v); GdxSdlGL20Native.glUniform4iv(l, count, s.direct, s.byteOffset); }
-    @Override public void glUniform4iv(int l, int count, int[] v, int off) { DirectSlice s = toDirect(IntBuffer.wrap(v, off, count * 4)); GdxSdlGL20Native.glUniform4iv(l, count, s.direct, s.byteOffset); }
+    @Override public void glUniform4iv(int l, int count, int[] v, int off) { DirectSlice s = intArrayToDirect(v, off, count * 4); GdxSdlGL20Native.glUniform4iv(l, count, s.direct, s.byteOffset); }
     @Override public void glUniformMatrix2fv(int l, int count, boolean tr, FloatBuffer v) { DirectSlice s = toDirect(v); GdxSdlGL20Native.glUniformMatrix2fv(l, count, tr, s.direct, s.byteOffset); }
-    @Override public void glUniformMatrix2fv(int l, int count, boolean tr, float[] v, int off) { DirectSlice s = toDirect(FloatBuffer.wrap(v, off, count * 4)); GdxSdlGL20Native.glUniformMatrix2fv(l, count, tr, s.direct, s.byteOffset); }
+    @Override public void glUniformMatrix2fv(int l, int count, boolean tr, float[] v, int off) { DirectSlice s = floatArrayToDirect(v, off, count * 4); GdxSdlGL20Native.glUniformMatrix2fv(l, count, tr, s.direct, s.byteOffset); }
     @Override public void glUniformMatrix3fv(int l, int count, boolean tr, FloatBuffer v) { DirectSlice s = toDirect(v); GdxSdlGL20Native.glUniformMatrix3fv(l, count, tr, s.direct, s.byteOffset); }
-    @Override public void glUniformMatrix3fv(int l, int count, boolean tr, float[] v, int off) { DirectSlice s = toDirect(FloatBuffer.wrap(v, off, count * 9)); GdxSdlGL20Native.glUniformMatrix3fv(l, count, tr, s.direct, s.byteOffset); }
+    @Override public void glUniformMatrix3fv(int l, int count, boolean tr, float[] v, int off) { DirectSlice s = floatArrayToDirect(v, off, count * 9); GdxSdlGL20Native.glUniformMatrix3fv(l, count, tr, s.direct, s.byteOffset); }
     @Override public void glUniformMatrix4fv(int l, int count, boolean tr, FloatBuffer v) { DirectSlice s = toDirect(v); GdxSdlGL20Native.glUniformMatrix4fv(l, count, tr, s.direct, s.byteOffset); }
-    @Override public void glUniformMatrix4fv(int l, int count, boolean tr, float[] v, int off) { DirectSlice s = toDirect(FloatBuffer.wrap(v, off, count * 16)); GdxSdlGL20Native.glUniformMatrix4fv(l, count, tr, s.direct, s.byteOffset); }
+    @Override public void glUniformMatrix4fv(int l, int count, boolean tr, float[] v, int off) { DirectSlice s = floatArrayToDirect(v, off, count * 16); GdxSdlGL20Native.glUniformMatrix4fv(l, count, tr, s.direct, s.byteOffset); }
     @Override public void glUseProgram(int p) { GdxSdlGL20Native.glUseProgram(p); }
     @Override public void glValidateProgram(int p) { GdxSdlGL20Native.glValidateProgram(p); }
     @Override public void glVertexAttrib1f(int i, float x) { GdxSdlGL20Native.glVertexAttrib1f(i, x); }

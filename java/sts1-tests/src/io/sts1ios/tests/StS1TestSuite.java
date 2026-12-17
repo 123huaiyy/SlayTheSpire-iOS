@@ -19,6 +19,7 @@ import io.sts1ios.compat.StS1CompatMod;
 import io.sts1ios.compat.TouchCardPlayPatches;
 import io.sts1ios.gdx.FragmentShaderCompat;
 import io.sts1ios.gdx.GdxSdlFiles;
+import io.sts1ios.gdx.GdxSdlGL20;
 import javassist.ClassPool;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.MethodVisitor;
@@ -31,6 +32,14 @@ import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.CharBuffer;
+import java.nio.DoubleBuffer;
+import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
+import java.nio.LongBuffer;
+import java.nio.ShortBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -51,6 +60,7 @@ public final class StS1TestSuite {
     public static void main(String[] args) throws Throwable {
         System.out.println("=== SlayTheSpire-iOS Java Verification Suite ===");
         testFragmentShaderCompat();
+        testGdxSdlGL20DirectBufferMarshaling();
         testGdxFilePathNormalization();
         testTouchAndDisplayCompat();
         testSaveRescueBackup();
@@ -97,6 +107,119 @@ public final class StS1TestSuite {
                 "Vertex shader should target ES 1.00 or ES 3.00: " + vout);
 
         pass("FragmentShaderCompat desktop GLSL -> OpenGL ES translation");
+    }
+
+    private static void testGdxSdlGL20DirectBufferMarshaling() {
+        GdxSdlGL20 gl = GdxSdlGL20.createForHostTest();
+
+        // 1. Direct FloatBuffer & ShortBuffer keep original reference & scaled byteOffset
+        ByteBuffer directRaw = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder());
+        FloatBuffer directFloats = directRaw.asFloatBuffer();
+        directFloats.position(3);
+        GdxSdlGL20.DirectSlice directSlice = gl.toDirectSliceForTest(directFloats, false);
+        check(directSlice.direct == directFloats && directSlice.byteOffset == 12,
+                "Direct FloatBuffer at pos=3 must keep buffer ref with byteOffset=12");
+
+        ShortBuffer directShorts = directRaw.asShortBuffer();
+        directShorts.position(5);
+        GdxSdlGL20.DirectSlice shortSlice = gl.toDirectSliceForTest(directShorts, false);
+        check(shortSlice.direct == directShorts && shortSlice.byteOffset == 10,
+                "Direct ShortBuffer at pos=5 must keep buffer ref with byteOffset=10");
+
+        // 2. Non-direct FloatBuffer.wrap (reproduces SpriteBatch.setupMatrices -> glUniformMatrix4fv crash)
+        float[] matrix = new float[16];
+        for (int i = 0; i < 16; i++) matrix[i] = (i + 1) * 0.5f;
+        FloatBuffer wrapped = FloatBuffer.wrap(matrix, 2, 8);
+        GdxSdlGL20.DirectSlice heapSlice = gl.toDirectSliceForTest(wrapped, false);
+        check(heapSlice.direct instanceof ByteBuffer && heapSlice.direct.isDirect() && heapSlice.byteOffset == 0,
+                "Heap FloatBuffer must marshal to direct ByteBuffer at offset 0");
+        check(wrapped.position() == 2 && wrapped.limit() == 10,
+                "Original heap FloatBuffer position/limit must be preserved");
+        FloatBuffer readBack = ((ByteBuffer) heapSlice.direct).order(ByteOrder.nativeOrder()).asFloatBuffer();
+        check(readBack.remaining() == 8 && Math.abs(readBack.get(0) - 1.5f) < 1e-6f && Math.abs(readBack.get(7) - 5.0f) < 1e-6f,
+                "Marshaled heap FloatBuffer values mismatch");
+
+        // 3. floatArrayToDirectForTest / intArrayToDirectForTest zero-wrap uniform helpers
+        GdxSdlGL20.DirectSlice arrFloatSlice = gl.floatArrayToDirectForTest(matrix, 4, 4);
+        check(arrFloatSlice.direct.isDirect() && arrFloatSlice.direct.remaining() == 16,
+                "floatArrayToDirect must produce 16-byte direct slice");
+        FloatBuffer arrRead = ((ByteBuffer) arrFloatSlice.direct).order(ByteOrder.nativeOrder()).asFloatBuffer();
+        check(Math.abs(arrRead.get(0) - 2.5f) < 1e-6f && Math.abs(arrRead.get(3) - 4.0f) < 1e-6f,
+                "floatArrayToDirect content mismatch");
+
+        int[] intArr = new int[]{10, 20, 30, 40};
+        GdxSdlGL20.DirectSlice arrIntSlice = gl.intArrayToDirectForTest(intArr, 1, 2);
+        IntBuffer arrIntRead = ((ByteBuffer) arrIntSlice.direct).order(ByteOrder.nativeOrder()).asIntBuffer();
+        check(arrIntRead.remaining() == 2 && arrIntRead.get(0) == 20 && arrIntRead.get(1) == 30,
+                "intArrayToDirect content mismatch");
+
+        // 4. Non-array-backed BIG_ENDIAN heap ByteBuffer view (!hasArray() && !isDirect())
+        ByteBuffer beHeap = ByteBuffer.allocate(32).order(ByteOrder.BIG_ENDIAN);
+        beHeap.asFloatBuffer().put(new float[]{1.25f, -3.5f, 42.0f, 99.75f});
+        FloatBuffer viewNoArray = beHeap.asFloatBuffer();
+        check(!viewNoArray.isDirect() && !viewNoArray.hasArray(),
+                "ByteBuffer.allocate().asFloatBuffer() must exercise !hasArray() path");
+        GdxSdlGL20.DirectSlice noArrSlice = gl.toDirectSliceForTest(viewNoArray, false);
+        FloatBuffer noArrOut = ((ByteBuffer) noArrSlice.direct).order(ByteOrder.nativeOrder()).asFloatBuffer();
+        check(Math.abs(noArrOut.get(0) - 1.25f) < 1e-6f && Math.abs(noArrOut.get(2) - 42.0f) < 1e-6f,
+                "Non-array BIG_ENDIAN FloatBuffer must convert to native byte order");
+
+        // 5. Other non-direct buffer types (Byte, Short, Int, Long, Double, Char) + >64KB growth + dual buffers
+        ShortBuffer sbHeap = ShortBuffer.wrap(new short[]{7, 11, -3});
+        sbHeap.position(1);
+        GdxSdlGL20.DirectSlice primaryDual = gl.toDirectSliceForTest(sbHeap, false);
+        byte[] bigHeap = new byte[80 * 1024];
+        bigHeap[0] = 0x5A;
+        bigHeap[bigHeap.length - 1] = 0x3C;
+        ByteBuffer bigWrap = ByteBuffer.wrap(bigHeap);
+        GdxSdlGL20.DirectSlice secondaryDual = gl.toDirectSliceForTest(bigWrap, true);
+        check(primaryDual.direct != secondaryDual.direct,
+                "Dual-buffer GL calls must not alias primary and secondary scratch buffers");
+        check(((ByteBuffer) primaryDual.direct).order(ByteOrder.nativeOrder()).asShortBuffer().get(0) == 11,
+                "Primary buffer must stay intact after secondary >64KB growth");
+        check(((ByteBuffer) secondaryDual.direct).get(80 * 1024 - 1) == 0x3C,
+                "Oversized secondary heap ByteBuffer must marshal completely");
+
+        double[] dArr = new double[]{3.25};
+        GdxSdlGL20.DirectSlice dSlice = gl.toDirectSliceForTest(DoubleBuffer.wrap(dArr), false);
+        check(Math.abs(((ByteBuffer) dSlice.direct).order(ByteOrder.nativeOrder()).asDoubleBuffer().get(0) - 3.25) < 1e-9,
+                "Heap DoubleBuffer must marshal accurately");
+        long[] lArr = new long[]{0x123456789ABCDEF0L};
+        GdxSdlGL20.DirectSlice lSlice = gl.toDirectSliceForTest(LongBuffer.wrap(lArr), false);
+        check(((ByteBuffer) lSlice.direct).order(ByteOrder.nativeOrder()).asLongBuffer().get(0) == 0x123456789ABCDEF0L,
+                "Heap LongBuffer must marshal accurately");
+        char[] cArr = new char[]{'A', 'Z'};
+        GdxSdlGL20.DirectSlice cSlice = gl.toDirectSliceForTest(CharBuffer.wrap(cArr), false);
+        check(((ByteBuffer) cSlice.direct).order(ByteOrder.nativeOrder()).asCharBuffer().get(1) == 'Z',
+                "Heap CharBuffer must marshal accurately");
+
+        // 6. Null & empty buffers
+        GdxSdlGL20.DirectSlice nullSlice = gl.toDirectSliceForTest(null, false);
+        check(nullSlice.direct == null && nullSlice.byteOffset == 0, "Null buffer must produce null slice");
+        IntBuffer emptyInt = IntBuffer.wrap(new int[]{1, 2});
+        emptyInt.position(2);
+        GdxSdlGL20.DirectSlice emptySlice = gl.toDirectSliceForTest(emptyInt, false);
+        check(emptySlice.direct.isDirect() && emptySlice.direct.remaining() == 0, "Empty buffer must stay empty direct slice");
+
+        // 7. copyBackIfNonDirect readback (IntBuffer, FloatBuffer, ShortBuffer, ByteBuffer)
+        IntBuffer readIntDst = IntBuffer.allocate(4);
+        readIntDst.position(1);
+        ByteBuffer simDirect = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder());
+        simDirect.asIntBuffer().put(new int[]{77, 88, 99, 111});
+        simDirect.limit(12);
+        GdxSdlGL20.copyBackForTest(readIntDst, simDirect);
+        check(readIntDst.position() == 1 && readIntDst.get(1) == 77 && readIntDst.get(2) == 88 && readIntDst.get(3) == 99,
+                "copyBackIfNonDirect IntBuffer readback failed");
+
+        ShortBuffer readShortDst = ShortBuffer.allocate(3);
+        readShortDst.position(1);
+        simDirect.clear().limit(4);
+        simDirect.asShortBuffer().put(new short[]{-12, 345});
+        GdxSdlGL20.copyBackForTest(readShortDst, simDirect);
+        check(readShortDst.position() == 1 && readShortDst.get(1) == -12 && readShortDst.get(2) == 345,
+                "copyBackIfNonDirect ShortBuffer readback failed");
+
+        pass("GdxSdlGL20 non-direct & dual-buffer direct marshaling/readback");
     }
 
     private static void testGdxFilePathNormalization() throws Exception {
