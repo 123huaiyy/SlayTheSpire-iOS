@@ -63,6 +63,7 @@ C_SRCS=(
     "$ROOT/native/SVZipArchive.c"
     "$ROOT/native/gdx_jni_bridge.c"
     "$ROOT/native/sts1_audio_openal.c"
+    "$ROOT/native/sts1_register_natives.c"
     "$ROOT/native/workshop/SwiftSteam/chunk_zip.c"
     "$ROOT/native/workshop/SwiftSteam/lzma_shim.c"
     "$ROOT/native/workshop/SwiftSteam/zstd_edu.c"

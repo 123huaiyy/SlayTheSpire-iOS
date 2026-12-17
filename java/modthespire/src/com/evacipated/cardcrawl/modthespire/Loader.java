@@ -345,6 +345,7 @@ public class Loader
                     Patcher.injectPatches(tmpPatchingLoader, pool, Patcher.findPatches(MODINFOS));
 
                     Patcher.patchOverrides(tmpPatchingLoader, pool, MODINFOS);
+                    IosDesktopCompatPatches.apply(pool);
                     Patcher.finalizePatches(tmpPatchingLoader);
 
                     ClassPath cp = Patcher.compilePatches(loader, pool);
@@ -404,6 +405,22 @@ public class Loader
             }
 
             if ("true".equalsIgnoreCase(System.getProperty("sts1.mts.dry_run"))) {
+                if ("true".equalsIgnoreCase(System.getProperty("sts1.mts.dry_run_verify_compat"))) {
+                    Class<?> utilsCls = loader.loadClass("com.codedisaster.steamworks.SteamUtils");
+                    Class<?> cbIf = loader.loadClass("com.codedisaster.steamworks.SteamUtilsCallback");
+                    Object proxyCb = java.lang.reflect.Proxy.newProxyInstance(
+                            loader, new Class<?>[]{cbIf}, (p, m, a) -> null);
+                    Object utils = utilsCls.getConstructor(cbIf).newInstance(proxyCb);
+                    Boolean ov = (Boolean) utilsCls.getMethod("isOverlayEnabled").invoke(utils);
+                    if (Boolean.TRUE.equals(ov)) throw new AssertionError("Expected false Steam overlay");
+                    utilsCls.getMethod("dispose").invoke(utils);
+
+                    Class<?> dcmCls = loader.loadClass("com.badlogic.gdx.controllers.desktop.DesktopControllerManager");
+                    Object dcm = dcmCls.getConstructor().newInstance();
+                    Object arr = dcmCls.getMethod("getControllers").invoke(dcm);
+                    if (arr == null) throw new AssertionError("DesktopControllerManager.getControllers() returned null");
+                    System.out.println("[MTS-iOS] Verified SteamUtils & DesktopControllerManager bytecode shims.");
+                }
                 System.out.println("[MTS-iOS] Dry-run complete before DesktopLauncher.");
                 return;
             }
@@ -421,7 +438,11 @@ public class Loader
             if (e.getCause() != null) {
                 msg += "\nCaused by: " + e.getCause().toString();
             }
-            GdxSdlNatives.showFatalError("ModTheSpire 运行出错", msg);
+            if (GdxSdlNatives.areNativesAvailable()) {
+                GdxSdlNatives.showFatalError("ModTheSpire 运行出错", msg);
+            } else {
+                throw new RuntimeException(msg, e);
+            }
         }
     }
 
@@ -433,6 +454,7 @@ public class Loader
         if (!dir.exists()) dir.mkdirs();
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
+            md.update("mts-ios-delta-v2\n".getBytes(StandardCharsets.UTF_8));
             File desktop = new File(STS_JAR);
             md.update((desktop.getName() + ":" + desktop.length() + ":" + desktop.lastModified() + "\n").getBytes(StandardCharsets.UTF_8));
             for (ModInfo mi : infos) {

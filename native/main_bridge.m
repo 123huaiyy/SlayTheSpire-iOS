@@ -37,6 +37,7 @@ extern JNIEXPORT jint JNICALL JNI_OnLoad_java(JavaVM *vm, void *reserved);
 extern JNIEXPORT jint JNICALL JNI_OnLoad_gdx(JavaVM *vm, void *reserved);
 extern JNIEXPORT jint JNICALL JNI_OnLoad_gdx_freetype(JavaVM *vm, void *reserved);
 extern JNIEXPORT jint JNICALL JNI_OnLoad_sts1ios(JavaVM *vm, void *reserved);
+extern void sts1_register_all_gdx_natives(JNIEnv *env);
 
 const char *sts1_documents_path(void) { return g_docs_dir; }
 const char *sts1_mods_path(void) { return g_mods_dir; }
@@ -311,6 +312,13 @@ static void *sts1_jvm_thread_entry(void *unused) {
         }
 
         atomic_store_explicit(&g_jvm_running, 1, memory_order_release);
+        // Promote current image to RTLD_GLOBAL when hosted inside LiveContainer so dlsym(RTLD_DEFAULT) sees symbols,
+        // and explicitly bind all 322 LibGDX / OpenAL / iOS host JNI methods via RegisterNatives.
+        Dl_info dli;
+        if (dladdr((const void *)&JNI_OnLoad_sts1ios, &dli) && dli.dli_fname) {
+            dlopen(dli.dli_fname, RTLD_NOW | RTLD_GLOBAL);
+        }
+        sts1_register_all_gdx_natives(env);
         if (sts1_swift_set_loading_progress) {
             sts1_swift_set_loading_progress(30, "JVM 就绪，正在加载 ModTheSpire 与兼容层...");
         }

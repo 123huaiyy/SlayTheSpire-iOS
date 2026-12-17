@@ -8,7 +8,8 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 public final class GdxSdlNatives {
-    private static volatile boolean nativesAvailable = true;
+    // -1 = unknown (deferred until first check after RegisterNatives), 0 = unavailable, 1 = available
+    private static volatile int nativesState = -1;
     private static volatile TouchConfig touchConfig = new TouchConfig();
     private static final List<Runnable> touchConfigListeners = new CopyOnWriteArrayList<>();
     private static final List<Runnable> modControlListeners = new CopyOnWriteArrayList<>();
@@ -28,17 +29,13 @@ public final class GdxSdlNatives {
 
     static {
         loadTouchConfig();
-        try {
-            if (!"false".equals(System.getProperty("sts1.ios.natives", "true"))) {
-                // Triggers OpenJDK static builtin JNI registration (_JNI_OnLoad_sts1ios & _JNI_OnLoad_gdx)
-                System.loadLibrary("sts1ios");
-                try { System.loadLibrary("gdx"); } catch (UnsatisfiedLinkError ignored) {}
-                try { System.loadLibrary("gdx-freetype"); } catch (UnsatisfiedLinkError ignored) {}
-            } else {
-                nativesAvailable = false;
+        if ("false".equals(System.getProperty("sts1.ios.natives", "true"))) {
+            nativesState = 0;
+        } else {
+            // Try loading builtin static libs cleanly; under LiveContainer RegisterNatives binds them ahead of time.
+            for (String lib : new String[]{"sts1ios", "gdx", "gdx-freetype"}) {
+                try { System.loadLibrary(lib); } catch (UnsatisfiedLinkError ignored) {}
             }
-        } catch (Throwable t) {
-            nativesAvailable = false;
         }
     }
 
@@ -46,11 +43,22 @@ public final class GdxSdlNatives {
     }
 
     public static boolean areNativesAvailable() {
-        return nativesAvailable;
+        int s = nativesState;
+        if (s != -1) {
+            return s == 1;
+        }
+        try {
+            nativeGetDrawableWidth();
+            nativesState = 1;
+            return true;
+        } catch (UnsatisfiedLinkError t) {
+            nativesState = 0;
+            return false;
+        }
     }
 
     public static void setNativesAvailableForTest(boolean available) {
-        nativesAvailable = available;
+        nativesState = available ? 1 : 0;
     }
 
     public static TouchConfig getTouchConfig() {
@@ -114,22 +122,22 @@ public final class GdxSdlNatives {
     public static void log(String msg) {
         if (msg == null) return;
         System.out.println("[sts1-java] " + msg);
-        if (nativesAvailable) {
-            try { nativeLog(msg); } catch (UnsatisfiedLinkError ignored) { nativesAvailable = false; }
+        if (areNativesAvailable()) {
+            try { nativeLog(msg); } catch (UnsatisfiedLinkError ignored) { nativesState = 0; }
         }
     }
 
     public static void setLoadingProgress(int pct, String msg) {
-        if (nativesAvailable) {
+        if (areNativesAvailable()) {
             try { nativeSetLoadingProgress(pct, msg == null ? "" : msg); }
-            catch (UnsatisfiedLinkError ignored) { nativesAvailable = false; }
+            catch (UnsatisfiedLinkError ignored) { nativesState = 0; }
         }
     }
 
     public static void showFatalError(String title, String msg) {
-        if (nativesAvailable) {
+        if (areNativesAvailable()) {
             try { nativeShowFatalError(title == null ? "Error" : title, msg == null ? "" : msg); }
-            catch (UnsatisfiedLinkError ignored) { nativesAvailable = false; }
+            catch (UnsatisfiedLinkError ignored) { nativesState = 0; }
         }
     }
 

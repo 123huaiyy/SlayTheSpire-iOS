@@ -397,6 +397,7 @@ public final class StS1TestSuite {
                     "-Dsts1.ios.desktop_jar=" + desktopJar.getAbsolutePath(),
                     "-Dsts1.ios.compat_mod=" + compatJar.getAbsolutePath(),
                     "-Dsts1.mts.dry_run=true",
+                    "-Dsts1.mts.dry_run_verify_compat=true",
                     "-cp", cp,
                     "io.sts1ios.boot.StS1BootMain"
             );
@@ -411,7 +412,8 @@ public final class StS1TestSuite {
             }
             int code = p.waitFor();
             String logText = new String(outBuf.toByteArray(), StandardCharsets.UTF_8);
-            check(code == 0 && logText.contains("[MTS-iOS] Dry-run complete before DesktopLauncher."),
+            check(code == 0 && logText.contains("[MTS-iOS] Dry-run complete before DesktopLauncher.")
+                    && logText.contains("[MTS-iOS] Verified SteamUtils & DesktopControllerManager bytecode shims."),
                     "E2E StS1BootMain + ModTheSpire dry-run failed (exit=" + code + "):\n" + logText);
 
             // Second run must hit patched-delta cache!
@@ -424,7 +426,8 @@ public final class StS1TestSuite {
             }
             int code2 = p2.waitFor();
             String logText2 = new String(outBuf2.toByteArray(), StandardCharsets.UTF_8);
-            check(code2 == 0 && logText2.contains("Hit patched-delta cache:"),
+            check(code2 == 0 && logText2.contains("Hit patched-delta cache:")
+                    && logText2.contains("[MTS-iOS] Verified SteamUtils & DesktopControllerManager bytecode shims."),
                     "Second E2E run should hit patched-delta cache (exit=" + code2 + "):\n" + logText2);
         } finally {
             deleteRecursive(tmpDocs);
